@@ -810,5 +810,10 @@ print('cleanup: owned daemons and fixtures reaped; private synthetic homes remov
         .env("TMPDIR", root.join("scratch"))
         .output().expect("launch isolated OAuth binary acceptance");
     println!("{}", String::from_utf8_lossy(&output.stdout));
-    assert!(output.status.success(), "private OAuth acceptance failed: {}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "private OAuth acceptance failed: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

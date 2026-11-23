@@ -1896,10 +1896,9 @@ async fn overnight_max_agents_cap_admits_exactly_one_of_two_concurrent_spawns() 
             &connections,
         )
     };
-    let (first, second) = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        async { tokio::join!(spawn(), spawn()) },
-    )
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(spawn(), spawn())
+    })
     .await
     .expect("spawns finish");
     let results = [first, second];
@@ -1919,7 +1918,11 @@ async fn overnight_max_agents_cap_admits_exactly_one_of_two_concurrent_spawns() 
         .count();
     assert_eq!(live, 1);
     let events = crate::overnight::read_events(&manifest).unwrap();
-    assert!(events.iter().any(|event| event.kind == "worker_spawn_refused"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "worker_spawn_refused")
+    );
 
     // A third spawn after cancellation is refused even if capacity were free.
     let mut cancelling = crate::overnight::load_manifest("spawn-cap-real").unwrap();

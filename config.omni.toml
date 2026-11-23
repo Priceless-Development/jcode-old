@@ -117,7 +117,7 @@ tool_profile = "acp"
 trusted_external_sources = []
 
 [provider]
-default_model = "gpt-6.1-sol"
+default_model = "gpt-6.2-sol"
 default_provider = "omni"
 openai_reasoning_effort = "low"
 anthropic_cache_ttl_1h = true
@@ -139,7 +139,7 @@ base_url = "https://omni.leonardoacosta.dev:443/v1"
 auth = "bearer"
 api_key_env = "JCODE_PROVIDER_OMNI_API_KEY"
 env_file = "provider-omni.env"
-default_model = "gpt-6.1-sol"
+default_model = "gpt-6.2-sol"
 requires_api_key = true
 provider_routing = false
 model_catalog = false
@@ -149,7 +149,7 @@ disable_reasoning_heuristics = false
 extra_body = { service_tier = "priority" }
 
 [[providers.omni.models]]
-id = "gpt-6.1-sol"
+id = "gpt-6.2-sol"
 input = ["text", "image"]
 
 [[providers.omni.models]]
@@ -249,7 +249,7 @@ block_lid_close = true
 
 [autoreview]
 enabled = true
-model = "omni:gpt-6.1-sol"
+model = "omni:gpt-6.2-sol"
 
 [autojudge]
 enabled = true

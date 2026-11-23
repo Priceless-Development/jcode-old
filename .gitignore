@@ -25,3 +25,22 @@ captures/
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# Local runtime state.
+/cloud-environment/
+/remote-loops/
+/exit_records/
+/machine_id
+/mcp-oauth*.json
+/mcp-oauth*.lock
+/swarm-file-claims.json
+/swarm-file-claims.lock
+/devices.json
+/catchup_seen.json
+/board-audit.jsonl
+/backups/
+
+# Local handoff state copied into the repository root.
+/nomi-completion-handoff.md
+/nomi-completion-prompt.md
+/worker-session-management-handoff.md

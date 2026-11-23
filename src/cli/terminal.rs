@@ -547,18 +547,20 @@ pub fn print_session_resume_hint(session_id: &str) {
 
 fn write_session_resume_hint(mut writer: impl Write, session_id: &str) -> io::Result<()> {
     let session_name = id::extract_session_name(session_id).unwrap_or(session_id);
-    writeln!(writer)?;
-    writeln!(
+    // Explicit CRLF: the terminal may still be in raw mode, where a bare LF
+    // keeps the cursor column and produces a large staircase indent.
+    write!(writer, "\r\n")?;
+    write!(
         writer,
-        "\x1b[33mSession \x1b[1m{}\x1b[0m\x1b[33m - to resume:\x1b[0m",
+        "\x1b[33mSession \x1b[1m{}\x1b[0m\x1b[33m - to resume:\x1b[0m\r\n",
         session_name
     )?;
     if let Some(command) = super::ssh::resume_hint(session_id) {
-        writeln!(writer, "  {command}")?;
+        write!(writer, "  {command}\r\n")?;
     } else {
-        writeln!(writer, "  jcode --resume {}", session_id)?;
+        write!(writer, "  jcode --resume {}\r\n", session_id)?;
     }
-    writeln!(writer)?;
+    write!(writer, "\r\n")?;
     Ok(())
 }
 
