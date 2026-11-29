@@ -77,24 +77,6 @@
       ],
       "timeout_secs": 120
     },
-    "Grafana": {
-      "command": "sh",
-      "args": [
-        "-c",
-        "GRAFANA_SERVICE_ACCOUNT_TOKEN=$(op read 'op://JCode CLI/GRAFANA_SERVICE_ACCOUNT_TOKEN/token') || exit; export GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN; exec npx -y mcp-remote https://346-c9220xh7gg.tail296462.ts.net:8446/mcp --header 'X-Grafana-Service-Account-Token: ${GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN}'"
-      ],
-      "timeout_secs": 120
-    },
-    "GrafanaBrown": {
-      "command": "brown-mcp-remote",
-      "args": [
-        "MCP_GRAFANA_SERVER_TOKEN",
-        "Authorization",
-        "Bearer",
-        "https://grafana.mcp.leonardoacosta.dev/mcp"
-      ],
-      "timeout_secs": 120
-    },
     "Graft": {
       "command": "graft",
       "args": [
@@ -236,6 +218,16 @@
         "-y",
         "mcp-remote",
         "https://api.wisprflow.ai/connect/mcp"
+      ],
+      "timeout_secs": 120
+    },
+    "Grafana": {
+      "command": "brown-mcp-remote",
+      "args": [
+        "MCP_GRAFANA_SERVER_TOKEN",
+        "Authorization",
+        "Bearer",
+        "https://grafana.mcp.leonardoacosta.dev/mcp"
       ],
       "timeout_secs": 120
     }
