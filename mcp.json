@@ -8,24 +8,6 @@
       ],
       "timeout_secs": 120
     },
-    "Azure": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://346-c9220xh7gg.tail296462.ts.net:8444/"
-      ],
-      "timeout_secs": 120
-    },
-    "AzureDevops": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://346-c9220xh7gg.tail296462.ts.net:8790/azure-devops/mcp"
-      ],
-      "timeout_secs": 120
-    },
     "Beeper": {
       "command": "sh",
       "args": [
@@ -44,6 +26,14 @@
       ],
       "timeout_secs": 120
     },
+    "Cloudflare": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "CLOUDFLARE_MCP_API_TOKEN=$(op read 'op://JCode CLI/CLOUDFLARE_MCP_API_TOKEN/Token') || exit; export CLOUDFLARE_MCP_API_TOKEN; exec npx -y mcp-remote https://mcp.cloudflare.com/mcp --header 'Authorization: Bearer ${CLOUDFLARE_MCP_API_TOKEN}'"
+      ],
+      "timeout_secs": 120
+    },
     "Context7": {
       "command": "npx",
       "args": [
@@ -53,20 +43,13 @@
       ],
       "timeout_secs": 120
     },
-    "Discord": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://homelab.tail296462.ts.net:8790/discord/mcp"
-      ],
-      "timeout_secs": 120
-    },
     "Firecrawl": {
-      "command": "sh",
+      "command": "brown-mcp-remote",
       "args": [
-        "-c",
-        "FIRECRAWL_API_KEY=$(op read 'op://JCode CLI/FIRECRAWL_API_KEY/credential') || exit; export FIRECRAWL_API_KEY; exec npx -y mcp-remote https://mcp.firecrawl.dev/v2/mcp --header 'Authorization: Bearer ${FIRECRAWL_API_KEY}'"
+        "FIRECRAWL_API_KEY",
+        "Authorization",
+        "Bearer",
+        "https://mcp.firecrawl.dev/v2/mcp"
       ],
       "timeout_secs": 120
     },
@@ -94,8 +77,16 @@
       ],
       "timeout_secs": 120
     },
+    "Grafana": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "GRAFANA_SERVICE_ACCOUNT_TOKEN=$(op read 'op://JCode CLI/GRAFANA_SERVICE_ACCOUNT_TOKEN/token') || exit; export GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN; exec npx -y mcp-remote https://346-c9220xh7gg.tail296462.ts.net:8446/mcp --header 'X-Grafana-Service-Account-Token: ${GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN}'"
+      ],
+      "timeout_secs": 120
+    },
     "GrafanaBrown": {
-      "command": "mcp-remote-homelab",
+      "command": "brown-mcp-remote",
       "args": [
         "MCP_GRAFANA_SERVER_TOKEN",
         "Authorization",
@@ -112,20 +103,12 @@
       "shared": true
     },
     "Hindsight": {
-      "command": "mcp-remote-homelab",
+      "command": "brown-mcp-remote",
       "args": [
         "HINDSIGHT_MCP_TOKEN",
         "Authorization",
         "Bearer",
         "https://hindsight.leonardoacosta.dev:18443/mcp/leonardo/"
-      ],
-      "timeout_secs": 120
-    },
-    "Hyprland": {
-      "command": "sh",
-      "args": [
-        "-c",
-        "exec npx -y mcp-remote https://hyperland.mcp.leonardoacosta.dev/mcp --header \"Authorization: Bearer $(cat \"$HOME/.local/share/hyprland-mcp/token\")\""
       ],
       "timeout_secs": 120
     },
@@ -151,7 +134,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "CI=$(op read 'op://JCode CLI/5egvqb55p23yyupmsmsyrwewhm/credential') && CS=$(op read 'op://JCode CLI/ultnql4ui4ro2cqjlutm5xl5t4/credential') && LINEAR_API_KEY=$(curl -sf -X POST https://api.linear.app/oauth/token -d grant_type=client_credentials -d client_id=$CI -d client_secret=$CS -d 'scope=read,write,issues:create,comments:create' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])') || exit; export LINEAR_API_KEY; exec npx -y mcp-remote https://mcp.linear.app/mcp --header 'Authorization: Bearer ${LINEAR_API_KEY}'"
+        "eval \"$(brown-env)\" && LINEAR_API_KEY=$(curl -sf -X POST https://api.linear.app/oauth/token -d grant_type=client_credentials -d client_id=$LINEAR_CLIENT_ID -d client_secret=$LINEAR_CLIENT_SECRET -d 'scope=read,write,issues:create,comments:create' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])') || exit; exec npx -y mcp-remote https://mcp.linear.app/mcp --header 'Authorization: Bearer ${LINEAR_API_KEY}'"
       ],
       "timeout_secs": 120
     },
@@ -187,6 +170,14 @@
       ],
       "timeout_secs": 120
     },
+    "NotionNova": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "NOTION_TOKEN=$(op read 'op://JCode CLI/abntebwx4ndndtwwaotpyefxnq/password') || exit; export NOTION_TOKEN; exec npx -y @notionhq/notion-mcp-server"
+      ],
+      "timeout_secs": 120
+    },
     "OmniRoute": {
       "command": "sh",
       "args": [
@@ -198,15 +189,6 @@
     "OnePassword": {
       "command": "/usr/bin/1password-mcp",
       "timeout_secs": 300
-    },
-    "Outlook": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://346-c9220xh7gg.tail296462.ts.net:8790/outlook/mcp"
-      ],
-      "timeout_secs": 120
     },
     "Rea": {
       "command": "/home/nyaptor/.local/bin/mcp-rea",
@@ -232,12 +214,11 @@
       "timeout_secs": 120,
       "shared": false
     },
-    "Teams": {
-      "command": "npx",
+    "Tailscale": {
+      "command": "sh",
       "args": [
-        "-y",
-        "mcp-remote",
-        "https://346-c9220xh7gg.tail296462.ts.net:8790/teams/mcp"
+        "-c",
+        "K=$(op read 'op://JCode CLI/TAILSCALE_API_KEY/Toekn' 2>/dev/null); case \"$K\" in tskey-*) export TAILSCALE_API_KEY=\"$K\" ;; esac; export TAILSCALE_MCP_ALLOW_WRITE=true; exec npx -y @tailscale-mcp/tailscale-mcp"
       ],
       "timeout_secs": 120
     },
@@ -255,38 +236,6 @@
         "-y",
         "mcp-remote",
         "https://api.wisprflow.ai/connect/mcp"
-      ],
-      "timeout_secs": 120
-    },
-    "NotionNova": {
-      "command": "sh",
-      "args": [
-        "-c",
-        "NOTION_TOKEN=$(op read 'op://JCode CLI/abntebwx4ndndtwwaotpyefxnq/password') || exit; export NOTION_TOKEN; exec npx -y @notionhq/notion-mcp-server"
-      ],
-      "timeout_secs": 120
-    },
-    "GrafanaPriceless": {
-      "command": "sh",
-      "args": [
-        "-c",
-        "GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN=$(op read 'op://JCode CLI/GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN/token') || exit; export GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN; exec npx -y mcp-remote https://346-c9220xh7gg.tail296462.ts.net:8446/mcp --header 'X-Grafana-Service-Account-Token: ${GRAFANA_WHOLESALE_SERVICE_ACCOUNT_TOKEN}'"
-      ],
-      "timeout_secs": 120
-    },
-    "cloudflare": {
-      "command": "sh",
-      "args": [
-        "-c",
-        "CLOUDFLARE_MCP_API_TOKEN=$(op read 'op://JCode CLI/CLOUDFLARE_MCP_API_TOKEN/Token') || exit; export CLOUDFLARE_MCP_API_TOKEN; exec npx -y mcp-remote https://mcp.cloudflare.com/mcp --header 'Authorization: Bearer ${CLOUDFLARE_MCP_API_TOKEN}'"
-      ],
-      "timeout_secs": 120
-    },
-    "Tailscale": {
-      "command": "sh",
-      "args": [
-        "-c",
-        "K=$(op read 'op://JCode CLI/TAILSCALE_API_KEY/Toekn' 2>/dev/null); case \"$K\" in tskey-*) export TAILSCALE_API_KEY=\"$K\" ;; esac; export TAILSCALE_MCP_ALLOW_WRITE=true; exec npx -y @tailscale-mcp/tailscale-mcp"
       ],
       "timeout_secs": 120
     }
