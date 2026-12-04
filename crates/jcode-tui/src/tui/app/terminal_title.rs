@@ -60,6 +60,24 @@ fn title_with_metrics(
     title
 }
 
+/// Program Status Protocol (OSC 7501): lets herdr-app and other terminals
+/// show jcode as an agent. Writes only when the state flips.
+fn emit_osc7501(working: bool) {
+    use std::io::{IsTerminal, Write};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LAST: AtomicU8 = AtomicU8::new(2);
+    if LAST.swap(working as u8, Ordering::Relaxed) == working as u8 {
+        return;
+    }
+    let mut out = std::io::stdout();
+    if !out.is_terminal() {
+        return;
+    }
+    let state = if working { "working" } else { "idle" };
+    let _ = write!(out, "\x1b]7501;state={state}:app=jcode\x1b\\");
+    let _ = out.flush();
+}
+
 impl App {
     /// Tell herdr (when running in a herdr pane) whether this client is
     /// working or idle and which session to resume. Tick-safe: unchanged
@@ -74,6 +92,7 @@ impl App {
             crate::tui::herdr::AgentState::Idle
         };
         crate::tui::herdr::sync(state, self.active_client_session_id());
+        emit_osc7501(state == crate::tui::herdr::AgentState::Working);
     }
 
     pub(super) fn set_terminal_title_base(&self, session_id: &str, base: String) {
