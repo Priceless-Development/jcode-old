@@ -443,7 +443,21 @@ pub(crate) fn stop_capturing_clipboard_for_tests() {
 /// client to the client-side terminal emulator).
 #[cfg_attr(test, allow(dead_code))]
 fn is_remote_ssh_session() -> bool {
-    jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok()
+    match jcode_env::var("JCODE_CLIPBOARD").ok().as_deref() {
+        Some("osc52") => return true,
+        Some("native") => return false,
+        _ => {}
+    }
+    // herdr is a persistent server whose panes may be attached from another
+    // machine without any SSH vars, so the server-side clipboard is not the
+    // user's. Treat it like SSH: emit OSC 52 first (the local clipboard is
+    // still filled afterwards). Newer herdr-core panes export HC_TERMINAL_*
+    // instead of HERDR_ENV.
+    jcode_env::var("SSH_CONNECTION").is_ok()
+        || jcode_env::var("SSH_TTY").is_ok()
+        || jcode_env::var("HERDR_ENV").is_ok()
+        || jcode_env::var("HC_TERMINAL_ID").is_ok()
+        || jcode_env::var("HC_TERMINAL_SOCKET").is_ok()
 }
 
 /// Runs the session-appropriate copy chain and reports its outcome.
