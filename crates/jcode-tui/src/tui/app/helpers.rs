@@ -302,7 +302,7 @@ pub(super) fn ctrl_bracket_fallback_to_esc(_code: &mut KeyCode, _modifiers: &mut
 
 /// Debug command file path
 pub(super) fn debug_cmd_path() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_DEBUG_CMD_PATH") {
+    if let Ok(path) = jcode_env::var("JCODE_DEBUG_CMD_PATH") {
         return PathBuf::from(path);
     }
     std::env::temp_dir().join("jcode_debug_cmd")
@@ -310,7 +310,7 @@ pub(super) fn debug_cmd_path() -> PathBuf {
 
 /// Debug response file path
 pub(super) fn debug_response_path() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_DEBUG_RESPONSE_PATH") {
+    if let Ok(path) = jcode_env::var("JCODE_DEBUG_RESPONSE_PATH") {
         return PathBuf::from(path);
     }
     std::env::temp_dir().join("jcode_debug_response")
@@ -443,7 +443,7 @@ pub(crate) fn stop_capturing_clipboard_for_tests() {
 /// client to the client-side terminal emulator).
 #[cfg_attr(test, allow(dead_code))]
 fn is_remote_ssh_session() -> bool {
-    match std::env::var("JCODE_CLIPBOARD").ok().as_deref() {
+    match jcode_env::var("JCODE_CLIPBOARD").ok().as_deref() {
         Some("osc52") => return true,
         Some("native") => return false,
         _ => {}
@@ -451,9 +451,9 @@ fn is_remote_ssh_session() -> bool {
     // herdr is a persistent server whose panes may be attached from another
     // machine without any SSH vars, so the server-side clipboard is not the
     // user's. Treat it like SSH: emit OSC 52 first.
-    std::env::var("SSH_CONNECTION").is_ok()
-        || std::env::var("SSH_TTY").is_ok()
-        || std::env::var("HERDR_ENV").is_ok()
+    jcode_env::var("SSH_CONNECTION").is_ok()
+        || jcode_env::var("SSH_TTY").is_ok()
+        || jcode_env::var("HERDR_ENV").is_ok()
 }
 
 /// Runs the session-appropriate copy chain and reports its outcome.
@@ -636,7 +636,7 @@ fn copy_to_local_macos_clipboard(text: &str) -> bool {
     {
         return true;
     }
-    if let Ok(mut child) = std::process::Command::new("pbcopy")
+    if let Ok(mut child) = jcode_env::command("pbcopy")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -940,7 +940,7 @@ fn remote_resume_invocation_args(
     working_dir: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["--fresh-spawn".into(), "--ssh".into(), host.into()];
-    if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+    if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
         args.extend(["--ssh-binary".into(), binary]);
     }
     if let Some(dir) = working_dir {
@@ -961,7 +961,7 @@ pub(super) fn ssh_child_invocation_args(session_id: &str) -> Vec<String> {
         ("--ssh-server-socket", "JCODE_SSH_SERVER_SOCKET"),
         ("--remote-working-dir", "JCODE_SSH_WORKING_DIR"),
     ] {
-        if let Ok(value) = std::env::var(variable)
+        if let Ok(value) = jcode_env::var(variable)
             && !value.trim().is_empty()
         {
             args.extend([flag.to_string(), value]);
@@ -987,7 +987,7 @@ pub(super) fn spawn_ssh_child_in_new_terminal(session_id: &str) -> anyhow::Resul
         // Never launch real terminal windows from unit tests.
         return Ok(false);
     }
-    let cwd = std::env::var_os("JCODE_SSH_LOCAL_WORKING_DIR")
+    let cwd = jcode_env::var_os("JCODE_SSH_LOCAL_WORKING_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .or_else(|| std::env::current_dir().ok())
@@ -1001,7 +1001,7 @@ pub(super) fn spawn_ssh_child_in_new_terminal(session_id: &str) -> anyhow::Resul
     // Attaching must not replay a cloud handoff from this client's env.
     .spawn_env("JCODE_CLOUD_CONTINUE_MESSAGE", "")
     .spawn_env("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION", "");
-    if std::env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
+    if jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
         // Our cached client cwd is inherited by the child. It was never
         // authorized as a migration source, so it must not become one there.
         command = command.spawn_env("JCODE_SSH_LOCAL_INHERITED", "1");
@@ -1138,7 +1138,7 @@ pub(super) fn spawn_fresh_session_in_new_terminal(cwd: &Path) -> anyhow::Result<
         // Never launch real terminal windows from unit tests.
         return Ok(false);
     }
-    let socket = std::env::var("JCODE_SOCKET").ok();
+    let socket = jcode_env::var("JCODE_SOCKET").ok();
     let command = build_fresh_session_command(socket.as_deref());
     crate::terminal_launch::spawn_command_in_new_terminal(&command, cwd)
 }
@@ -1196,8 +1196,8 @@ pub(super) fn copy_image_to_clipboard(media_type: &str, base64_data: &str) -> bo
     };
     // `wl-copy` keeps serving the selection after this function returns. A
     // short-lived arboard owner can disappear as soon as Clipboard is dropped.
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Ok(mut child) = std::process::Command::new("wl-copy")
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
+        && let Ok(mut child) = jcode_env::command("wl-copy")
             .args(["--type", media_type])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -1283,7 +1283,7 @@ pub(super) fn extract_image_url(text: &str) -> Option<String> {
 pub(super) fn download_image_url(url: &str) -> Option<(String, String)> {
     use base64::Engine;
 
-    let output = std::process::Command::new("curl")
+    let output = jcode_env::command("curl")
         .args(["-sL", "--max-time", "10", "--max-filesize", "10000000", url])
         .output()
         .ok()?;

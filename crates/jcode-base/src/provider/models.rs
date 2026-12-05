@@ -493,7 +493,9 @@ pub fn model_availability_for_scope(scope: &str, model: &str) -> AccountModelAva
         };
     }
 
-    if let Some(runtime) = runtime_model_unavailability(scope, model) {
+    if let Some(runtime) = runtime_model_unavailability(scope, model)
+        && !is_transient_model_access_message(&runtime.reason.to_ascii_lowercase())
+    {
         return AccountModelAvailability {
             state: AccountModelAvailabilityState::Unavailable,
             reason: Some(runtime.reason),
@@ -818,16 +820,7 @@ mod catalog_ownership_tests {
 
     #[cfg(target_os = "linux")]
     fn thread_cpu_ns() -> u64 {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes only the valid timespec pointed to here.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-            0
-        );
-        time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+        jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
     }
 
     #[test]
@@ -900,7 +893,7 @@ mod catalog_ownership_tests {
         fn new() -> Self {
             let lock = crate::storage::lock_test_env();
             let temp = tempfile::tempdir().unwrap();
-            let previous = std::env::var_os("JCODE_HOME");
+            let previous = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", temp.path());
             Self {
                 previous,
