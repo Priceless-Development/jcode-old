@@ -180,9 +180,8 @@ trusted_external_sources = []
 [provider]
 default_model = "claude-sonnet-5.5"
 default_provider = "omni"
-model_picker_providers = ["omni", "azure-foundry"]
-openai_reasoning_effort = "high"
-anthropic_reasoning_effort = "high"
+openai_reasoning_effort = "low"
+anthropic_reasoning_effort = "low"
 anthropic_cache_ttl_1h = true
 openai_service_tier = "off"
 openai_native_compaction_mode = "auto"
@@ -204,35 +203,16 @@ request_compression = "auto"
 [providers.omni]
 type = "open-ai-compatible"
 base_url = "https://omni.leonardoacosta.dev/v1"
-default_model = "claude-sonnet-5.5"
 api = "responses"
 auth = "bearer"
 api_key_env = "JCODE_PROVIDER_OMNI_API_KEY"
+env_file = "omni.env"
 requires_api_key = true
 provider_routing = false
 model_catalog = true
 allow_provider_pinning = false
 supports_reasoning_effort = true
 disable_reasoning_heuristics = false
-
-[providers.azure-foundry]
-type = "open-ai-compatible"
-base_url = "https://ais-whs-346-aifoundry-centralus-dev-ggpw4mphuiyds.openai.azure.com/openai/v1"
-api = "chat_completions"
-auth = "bearer"
-api_key_env = "AZURE_FOUNDRY_API_KEY"
-requires_api_key = true
-provider_routing = false
-model_catalog = false
-allow_provider_pinning = false
-supports_reasoning_effort = true
-default_model = "FW-DeepSeek-V4.1-Flash-1017"
-
-[[providers.azure-foundry.models]]
-id = "FW-DeepSeek-V4.1-Flash-1017"
-reasoning = true
-reasoning_effort = "high"
-context_window = 128000
 
 [agents]
 swarm_model = "omni:claude-sonnet-5.5"
@@ -242,9 +222,7 @@ swarm_model_allowlist = [
     "omni:claude-haiku-5.5",
     "omni:gpt-6-luna",
     "omni:DeepSeek-V4.1-Flash",
-    "azure-foundry:FW-DeepSeek-V4.1-Flash-1017",
     "omni:qwen3.5-35b",
-    "omni:qwen4-35b",
 ]
 swarm_effort = "high"
 swarm_root_effort = "medium"

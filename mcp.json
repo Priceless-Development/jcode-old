@@ -1,5 +1,13 @@
 {
   "mcpServers": {
+    "AgentMail": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "AGENTMAIL_API_KEY=$(op read 'op://JCode CLI/AGENTMAIL_API_KEY/credential') || exit; export AGENTMAIL_API_KEY; exec npx -y agentmail-mcp"
+      ],
+      "timeout_secs": 120
+    },
     "Beeper": {
       "command": "sh",
       "args": [
@@ -8,9 +16,65 @@
       ],
       "timeout_secs": 120
     },
+    "BrowserUse": {
+      "command": "mcp-remote-homelab",
+      "args": [
+        "BROWSER_USE_API_KEY",
+        "X-Browser-Use-API-Key",
+        "",
+        "https://api.browser-use.com/v3/mcp"
+      ],
+      "timeout_secs": 120
+    },
+    "Cloudflare": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "CLOUDFLARE_MCP_API_TOKEN=$(op read 'op://JCode CLI/CLOUDFLARE_MCP_API_TOKEN/Token') || exit; export CLOUDFLARE_MCP_API_TOKEN; exec npx -y mcp-remote https://mcp.cloudflare.com/mcp --header 'Authorization: Bearer ${CLOUDFLARE_MCP_API_TOKEN}'"
+      ],
+      "timeout_secs": 120
+    },
+    "Context7": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://mcp.context7.com/mcp"
+      ],
+      "timeout_secs": 120
+    },
+    "Firecrawl": {
+      "command": "brown-mcp-remote",
+      "args": [
+        "FIRECRAWL_API_KEY",
+        "Authorization",
+        "Bearer",
+        "https://mcp.firecrawl.dev/v2/mcp"
+      ],
+      "timeout_secs": 120
+    },
+    "GitHub": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "GITHUB_PERSONAL_ACCESS_TOKEN=$(op read 'op://JCode CLI/GITHUB_PERSONAL_ACCESS_TOKEN/credential') || exit; export GITHUB_PERSONAL_ACCESS_TOKEN; exec npx -y mcp-remote https://api.githubcopilot.com/mcp/ --header 'Authorization: Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}'"
+      ],
+      "timeout_secs": 120
+    },
+    "GitKraken": {
+      "command": "gk",
+      "args": [
+        "mcp"
+      ],
+      "timeout_secs": 120
+    },
     "Gmail": {
-      "type": "http",
-      "url": "https://homelab.tail296462.ts.net:8790/gmail/mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://homelab.tail296462.ts.net:8790/gmail/mcp"
+      ],
       "timeout_secs": 120
     },
     "Graft": {
@@ -21,12 +85,12 @@
       "shared": true
     },
     "Hindsight": {
-      "command": "/home/nyaptor/.local/bin/mcp-remote-homelab",
+      "command": "brown-mcp-remote",
       "args": [
         "HINDSIGHT_MCP_TOKEN",
         "Authorization",
         "Bearer",
-        "https://hindsight.mcp.leonardoacosta.dev/mcp/leonardo/"
+        "https://hindsight.leonardoacosta.dev:18443/mcp/leonardo/"
       ],
       "timeout_secs": 120
     },
@@ -40,8 +104,12 @@
       "timeout_secs": 120
     },
     "Jev": {
-      "type": "http",
-      "url": "https://homelab.tail296462.ts.net:8790/jev/mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://homelab.tail296462.ts.net:8790/jev/mcp"
+      ],
       "timeout_secs": 120
     },
     "Linear": {
@@ -49,6 +117,30 @@
       "args": [
         "-c",
         "eval \"$(brown-env)\" && LINEAR_API_KEY=$(curl -sf -X POST https://api.linear.app/oauth/token -d grant_type=client_credentials -d client_id=$LINEAR_CLIENT_ID -d client_secret=$LINEAR_CLIENT_SECRET -d 'scope=read,write,issues:create,comments:create' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])') || exit; exec npx -y mcp-remote https://mcp.linear.app/mcp --header 'Authorization: Bearer ${LINEAR_API_KEY}'"
+      ],
+      "timeout_secs": 120
+    },
+    "LinearPriceless": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "CI=$(op read 'op://JCode CLI/nsgwon4exeur4mvltz3vpt5zqm/token') && CS=$(op read 'op://JCode CLI/6cbawdbzgxpiusaqlwka7pckuq/token') && LINEAR_PRICELESS_API_KEY=$(curl -sf -X POST https://api.linear.app/oauth/token -d grant_type=client_credentials -d client_id=$CI -d client_secret=$CS -d 'scope=read,write,issues:create,comments:create' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])') || exit; export LINEAR_PRICELESS_API_KEY; exec npx -y mcp-remote https://mcp.linear.app/mcp --header 'Authorization: Bearer ${LINEAR_PRICELESS_API_KEY}'"
+      ],
+      "timeout_secs": 120
+    },
+    "Mermaid": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "MERMAID_API_KEY=$(op read 'op://JCode CLI/MERMAID_API_KEY/credential') || exit; export MERMAID_API_KEY; exec npx -y mcp-remote https://mcp.mermaid.ai/mcp --header 'Authorization: Bearer ${MERMAID_API_KEY}'"
+      ],
+      "timeout_secs": 120
+    },
+    "Neon": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "NEON_API_KEY=$(op read 'op://JCode CLI/qncj42sfstu6wgbrwxoawb7xoi/token') || exit; export NEON_API_KEY; exec npx -y mcp-remote https://mcp.neon.tech/mcp --header 'Authorization: Bearer ${NEON_API_KEY}'"
       ],
       "timeout_secs": 120
     },
@@ -76,25 +168,47 @@
       ],
       "timeout_secs": 120
     },
+    "OnePassword": {
+      "command": "/usr/bin/1password-mcp",
+      "timeout_secs": 300
+    },
     "Rea": {
       "command": "/home/nyaptor/.local/bin/mcp-rea",
       "args": [],
+      "timeout_secs": 120
+    },
+    "Resend": {
+      "command": "mcp-remote-homelab",
+      "args": [
+        "RESEND_API_KEY",
+        "Authorization",
+        "Bearer",
+        "https://mcp.resend.com/mcp"
+      ],
       "timeout_secs": 120
     },
     "Shadcn": {
       "command": "sh",
       "args": [
         "-c",
-        "CODEDVISUALS_TOKEN=$(op read 'op://JCode CLI/CODEDVISUALS_TOKEN/credential') || exit; export CODEDVISUALS_TOKEN; exec shadcn mcp"
+        "CODEDVISUALS_TOKEN=$(op read 'op://JCode CLI/CODEDVISUALS_TOKEN/credential') || exit; export CODEDVISUALS_TOKEN; exec npx -y shadcn@latest mcp"
       ],
       "timeout_secs": 120,
-      "shared": true
+      "shared": false
     },
     "Tailscale": {
       "command": "sh",
       "args": [
         "-c",
         "K=$(op read 'op://JCode CLI/TAILSCALE_API_KEY/Toekn' 2>/dev/null); case \"$K\" in tskey-*) export TAILSCALE_API_KEY=\"$K\" ;; esac; export TAILSCALE_MCP_ALLOW_WRITE=true; exec npx -y @tailscale-mcp/tailscale-mcp"
+      ],
+      "timeout_secs": 120
+    },
+    "Vercel": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "VERCEL_TOKEN=$(op read 'op://JCode CLI/qyylq5mea6l5mo5b6b5wzfcaji/token') || exit; export VERCEL_TOKEN; exec npx -y mcp-remote https://mcp.vercel.com --header 'Authorization: Bearer ${VERCEL_TOKEN}'"
       ],
       "timeout_secs": 120
     },
@@ -108,7 +222,7 @@
       "timeout_secs": 120
     },
     "Grafana": {
-      "command": "/home/nyaptor/.local/bin/mcp-remote-homelab",
+      "command": "brown-mcp-remote",
       "args": [
         "MCP_GRAFANA_SERVER_TOKEN",
         "Authorization",
