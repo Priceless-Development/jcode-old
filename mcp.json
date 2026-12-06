@@ -116,7 +116,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "eval \"$(brown-env)\" && LINEAR_API_KEY=$(curl -sf -X POST https://api.linear.app/oauth/token -d grant_type=client_credentials -d client_id=$LINEAR_CLIENT_ID -d client_secret=$LINEAR_CLIENT_SECRET -d 'scope=read,write,issues:create,comments:create' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])') || exit; exec npx -y mcp-remote https://mcp.linear.app/mcp --header 'Authorization: Bearer ${LINEAR_API_KEY}'"
+        "eval \"$(brown-env)\" && LINEAR_API_KEY=$(curl -sf -X POST https://api.linear.app/oauth/token -d grant_type=client_credentials -d client_id=$LINEAR_CLIENT_ID -d client_secret=$LINEAR_CLIENT_SECRET -d 'scope=read,write,issues:create,comments:create,initiative:read,initiative:write' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])') || exit; exec npx -y mcp-remote https://mcp.linear.app/mcp --header 'Authorization: Bearer ${LINEAR_API_KEY}'"
       ],
       "timeout_secs": 120
     },
