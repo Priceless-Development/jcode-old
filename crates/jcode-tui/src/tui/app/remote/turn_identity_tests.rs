@@ -471,3 +471,25 @@ fn unscoped_terminal_cannot_idle_scoped_observer() {
     handle_server_event(&mut app, ServerEvent::Done { id: 1 }, &mut remote);
     assert!(app.is_processing);
 }
+
+#[test]
+fn mid_turn_attach_turn_state_marks_processing() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let mut remote = RemoteConnection::dummy();
+    assert!(!app.is_processing);
+    handle_server_event(
+        &mut app,
+        ServerEvent::TurnState {
+            session_id: "session".into(),
+            runtime_generation: "runtime".into(),
+            latest_turn_id: 5,
+            turn_id: Some(5),
+        },
+        &mut remote,
+    );
+    assert!(app.remote_turn_fence.active.is_some());
+    assert!(app.is_processing);
+}

@@ -65,6 +65,12 @@ pub(in crate::tui::app) fn handle_server_event(
                     app.processing_started = None;
                     app.remote_resume_activity = None;
                     return changed;
+                } else if app.remote_turn_fence.active.is_some() {
+                    app.is_processing = true;
+                    app.processing_started.get_or_insert_with(Instant::now);
+                    app.last_stream_activity = Some(Instant::now());
+                    app.status = ProcessingStatus::Streaming;
+                    return true;
                 }
             }
             return false;
