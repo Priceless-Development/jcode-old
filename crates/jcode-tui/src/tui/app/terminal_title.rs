@@ -5,6 +5,9 @@
 //! Time is the current/last observed working episode (including continuations),
 //! never the age of an open tab or a fabricated lifetime total.
 use super::{App, DisplayMessage};
+use crate::config::StatusConfig;
+use std::io::{self, IsTerminal, Write};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -60,21 +63,87 @@ fn title_with_metrics(
     title
 }
 
-/// Program Status Protocol (OSC 7501): lets herdr-app and other terminals
-/// show jcode as an agent. Writes only when the state flips.
-fn emit_osc7501(working: bool) {
-    use std::io::{IsTerminal, Write};
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static LAST: AtomicU8 = AtomicU8::new(2);
-    if LAST.swap(working as u8, Ordering::Relaxed) == working as u8 {
-        return;
+/// A status transition sent to terminal sinks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SinkState {
+    Working,
+    Idle,
+    // Produced once app-core emits `blocked` (openspec task 3.2). Until then only tests build it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Blocked,
+}
+
+impl SinkState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::Blocked => "blocked",
+        }
     }
-    let mut out = std::io::stdout();
+}
+
+/// Which sinks may write for one transition. Resolved from env and config, then
+/// consumed by the pure writer so tests can assert exact bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SinkPolicy {
+    osc7501: bool,
+    bell: bool,
+    osc777: bool,
+}
+
+/// `HERDR_ENV=1` matches the activation rule in `herdr.rs`.
+fn herdr_env_from_lookup(get: impl Fn(&str) -> Option<String>) -> bool {
+    get("HERDR_ENV").as_deref() == Some("1")
+}
+
+/// OSC 7501 is limited to Herdr panes. BEL and OSC 777 apply to any terminal.
+fn sink_policy(herdr_env: bool, status: &StatusConfig) -> SinkPolicy {
+    SinkPolicy {
+        osc7501: herdr_env && status.osc7501,
+        bell: status.bell,
+        osc777: status.osc777,
+    }
+}
+
+/// Pure byte writer. Writes nothing for a sink that is off. BEL and OSC 777 fire only
+/// on idle and blocked transitions, never on working.
+fn write_transition(out: &mut impl Write, policy: SinkPolicy, state: SinkState) -> io::Result<()> {
+    if policy.osc7501 {
+        write!(out, "\x1b]7501;state={}:app=jcode\x1b\\", state.label())?;
+    }
+    let body = match state {
+        SinkState::Working => return Ok(()),
+        SinkState::Idle => "agent idle",
+        SinkState::Blocked => "agent blocked",
+    };
+    if policy.bell {
+        out.write_all(b"\x07")?;
+    }
+    if policy.osc777 {
+        write!(out, "\x1b]777;notify;jcode;{body}\x1b\\")?;
+    }
+    Ok(())
+}
+
+/// Emits one transition to the terminal when the state changes. Bytes reach stdout only
+/// when stdout is a TTY.
+fn emit_status_transition(state: SinkState) {
+    static LAST: Mutex<Option<SinkState>> = Mutex::new(None);
+    {
+        let Ok(mut last) = LAST.lock() else { return };
+        if *last == Some(state) {
+            return;
+        }
+        *last = Some(state);
+    }
+    let herdr_env = herdr_env_from_lookup(|key| jcode_env::var(key).ok());
+    let policy = sink_policy(herdr_env, &crate::config::config().status);
+    let mut out = io::stdout();
     if !out.is_terminal() {
         return;
     }
-    let state = if working { "working" } else { "idle" };
-    let _ = write!(out, "\x1b]7501;state={state}:app=jcode\x1b\\");
+    let _ = write_transition(&mut out, policy, state);
     let _ = out.flush();
 }
 
@@ -86,13 +155,18 @@ impl App {
         if self.suppress_terminal_title_updates || !self.is_remote_client() {
             return;
         }
-        let state = if self.is_processing() {
+        let processing = self.is_processing();
+        let herdr_state = if processing {
             crate::tui::herdr::AgentState::Working
         } else {
             crate::tui::herdr::AgentState::Idle
         };
-        crate::tui::herdr::sync(state, self.active_client_session_id());
-        emit_osc7501(state == crate::tui::herdr::AgentState::Working);
+        crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
+        emit_status_transition(if processing {
+            SinkState::Working
+        } else {
+            SinkState::Idle
+        });
     }
 
     pub(super) fn set_terminal_title_base(&self, session_id: &str, base: String) {
@@ -252,5 +326,107 @@ mod tests {
         message.tool_data.as_mut().unwrap().name = "edit".into();
         message.content = "Error: could not apply patch\n-old\n+new".into();
         assert_eq!(edit_line_counts(&message), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod sink_tests {
+    use super::*;
+
+    fn herdr(pairs: &[(&str, &str)]) -> bool {
+        let map: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        herdr_env_from_lookup(|key| map.get(key).cloned())
+    }
+
+    fn bytes(policy: SinkPolicy, state: SinkState) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_transition(&mut out, policy, state).unwrap();
+        out
+    }
+
+    fn all_on() -> SinkPolicy {
+        SinkPolicy {
+            osc7501: true,
+            bell: true,
+            osc777: true,
+        }
+    }
+
+    #[test]
+    fn terminal_title_osc7501_zero_bytes_when_herdr_env_unset() {
+        assert!(!herdr(&[]));
+        assert!(!herdr(&[("HERDR_ENV", "0")]));
+        let status = StatusConfig::default();
+        let policy = sink_policy(herdr(&[]), &status);
+        assert!(!policy.osc7501);
+        assert!(bytes(policy, SinkState::Working).is_empty());
+        assert!(bytes(policy, SinkState::Idle).is_empty());
+    }
+
+    #[test]
+    fn terminal_title_osc7501_exact_bytes_when_herdr_env_set() {
+        assert!(herdr(&[("HERDR_ENV", "1")]));
+        let status = StatusConfig::default();
+        let policy = sink_policy(herdr(&[("HERDR_ENV", "1")]), &status);
+        assert_eq!(
+            bytes(policy, SinkState::Working),
+            b"\x1b]7501;state=working:app=jcode\x1b\\".to_vec()
+        );
+    }
+
+    #[test]
+    fn terminal_title_osc7501_off_when_config_disabled() {
+        let status = StatusConfig {
+            osc7501: false,
+            ..StatusConfig::default()
+        };
+        let policy = sink_policy(true, &status);
+        assert!(bytes(policy, SinkState::Working).is_empty());
+    }
+
+    #[test]
+    fn terminal_title_default_config_writes_no_bel_or_osc777() {
+        let status = StatusConfig::default();
+        let policy = sink_policy(true, &status);
+        for state in [SinkState::Blocked, SinkState::Idle] {
+            let out = bytes(policy, state);
+            assert!(!out.contains(&0x07), "BEL leaked on {state:?}");
+            assert!(
+                !out.windows(5).any(|w| w == b"\x1b]777"),
+                "OSC 777 leaked on {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_title_bell_enabled_emits_exact_bel_on_idle() {
+        let status = StatusConfig {
+            bell: true,
+            osc7501: false,
+            ..StatusConfig::default()
+        };
+        let policy = sink_policy(false, &status);
+        assert_eq!(bytes(policy, SinkState::Idle), b"\x07".to_vec());
+    }
+
+    #[test]
+    fn terminal_title_bell_silent_on_working() {
+        assert!(bytes(all_on(), SinkState::Working)
+            .iter()
+            .all(|b| *b != 0x07));
+    }
+
+    #[test]
+    fn terminal_title_osc777_emitted_only_when_enabled() {
+        let on = SinkPolicy {
+            osc7501: false,
+            bell: false,
+            osc777: true,
+        };
+        let out = bytes(on, SinkState::Blocked);
+        assert_eq!(out, b"\x1b]777;notify;jcode;agent blocked\x1b\\".to_vec());
     }
 }
