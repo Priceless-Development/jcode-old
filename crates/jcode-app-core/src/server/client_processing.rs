@@ -183,6 +183,61 @@ mod delivered_replay_tests {
     }
 }
 
+/// Sends a terminal event when the turn task is dropped before the normal path
+/// sends one. `cancel_processing_message` aborts a stuck task, and an aborted
+/// future never reaches its own terminal send, which left clients busy.
+struct TurnTerminalGuard {
+    tx: mpsc::UnboundedSender<ServerEvent>,
+    id: u64,
+    task_id: tokio::task::Id,
+    armed: bool,
+}
+
+/// Turn tasks that `cancel_processing_message` is about to abort. The cancel
+/// path already published `TurnStopped`/`Done`, so the guard must stay silent.
+static CANCEL_ABORTED_TASKS: std::sync::Mutex<Vec<tokio::task::Id>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn cancel_aborted_tasks() -> std::sync::MutexGuard<'static, Vec<tokio::task::Id>> {
+    CANCEL_ABORTED_TASKS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+impl TurnTerminalGuard {
+    /// Must be called from inside the turn task.
+    fn new(tx: mpsc::UnboundedSender<ServerEvent>, id: u64) -> Self {
+        Self {
+            tx,
+            id,
+            task_id: tokio::task::id(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TurnTerminalGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut aborted = cancel_aborted_tasks();
+            if let Some(pos) = aborted.iter().position(|task| *task == self.task_id) {
+                aborted.swap_remove(pos);
+                return;
+            }
+            drop(aborted);
+            let _ = self.tx.send(ServerEvent::Error {
+                id: self.id,
+                message: "Turn task ended before it reported completion.".to_string(),
+                retry_after_secs: None,
+            });
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_processing_message(
     message: ProcessingMessage,
@@ -354,6 +409,7 @@ pub(super) async fn start_processing_message(
     crate::logging::info(&format!("Processing message id={} spawning task", id));
     *state.task = crate::runtime_activity::spawn_session(client_session_id, async move {
         let event_tx = tx.clone();
+        let mut terminal_guard = TurnTerminalGuard::new(tx.clone(), id);
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let result = match std::panic::AssertUnwindSafe(crate::hooks::with_client_terminal_env(
             client_terminal_env,
@@ -501,6 +557,7 @@ pub(super) async fn start_processing_message(
             Some(turn_lease.publication_pin()),
         ));
         let _ = tx.send(terminal_event);
+        terminal_guard.disarm();
         // Drain before releasing ownership: independently spawned fanout tasks
         // must not deliver an old terminal after a newer turn starts.
         events.finish().await;
@@ -602,8 +659,18 @@ pub(super) async fn cancel_processing_message(
                     *state.message_id,
                     cancel_start.elapsed().as_millis()
                 ));
+                let task_id = handle.id();
+                cancel_aborted_tasks().push(task_id);
                 handle.abort();
-                match tokio::time::timeout(std::time::Duration::from_millis(2000), handle).await {
+                let released =
+                    tokio::time::timeout(std::time::Duration::from_millis(2000), handle).await;
+                // On release timeout the task may still drop later, so keep the
+                // mark for its guard to consume. Otherwise the guard already ran
+                // or was disarmed, and the mark would leak.
+                if released.is_ok() {
+                    cancel_aborted_tasks().retain(|task| *task != task_id);
+                }
+                match released {
                     Ok(_) => crate::logging::info(&format!(
                         "SERVER_INTERRUPT_CANCEL_ABORT_RELEASED request_id={:?} session={} elapsed_ms={}",
                         request_id,

@@ -502,6 +502,228 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
     });
 }
 
+/// Parks the turn inside `complete` so a test can abort it while it holds the claim.
+struct StallingProvider {
+    entered: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Provider for StallingProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        self.entered.notify_one();
+        Ok(Box::pin(stream::pending::<Result<StreamEvent>>()))
+    }
+
+    fn name(&self) -> &str {
+        "stalling"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            entered: Arc::clone(&self.entered),
+        })
+    }
+}
+
+#[tokio::test]
+async fn turn_aborted_after_claim_still_sends_terminal_event() {
+    let _guard = crate::storage::lock_test_env();
+    let _runtime = IsolatedRuntimeDir::new();
+    let session_id = "session_abort_after_claim";
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let provider: Arc<dyn Provider> = Arc::new(StallingProvider {
+        entered: Arc::clone(&entered),
+    });
+    let registry = Registry::new(Arc::clone(&provider)).await;
+    let mut session = crate::session::Session::create_with_id(session_id.to_string(), None, None);
+    session.model = Some("stalling".to_string());
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
+        provider, registry, session, None,
+    )));
+
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel::<ServerEvent>();
+    let (processing_done_tx, _processing_done_rx) = mpsc::unbounded_channel();
+    let mut client_is_processing = false;
+    let mut processing_message_id = None;
+    let mut processing_session_id = None;
+    let mut processing_task = None;
+    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
+    let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
+    let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (swarm_event_tx, _) = broadcast::channel(8);
+
+    start_processing_message(
+        ProcessingMessage {
+            jarvis_voice: false,
+            id: 7,
+            content: "stall until aborted".to_string(),
+            images: Vec::new(),
+            system_reminder: None,
+            active_skill: None,
+            server_failover: false,
+        },
+        session_id,
+        &mut ProcessingState {
+            client_is_processing: &mut client_is_processing,
+            message_id: &mut processing_message_id,
+            session_id: &mut processing_session_id,
+            task: &mut processing_task,
+        },
+        &agent,
+        &client_event_tx,
+        &processing_done_tx,
+        Vec::new(),
+        &SwarmStatusRefs {
+            members: &swarm_members,
+            swarms_by_id: &swarms_by_id,
+            event_history: &event_history,
+            event_counter: &event_counter,
+            event_tx: &swarm_event_tx,
+        },
+    )
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("turn should reach the provider after claiming");
+    processing_task
+        .take()
+        .expect("turn task should be running")
+        .abort();
+
+    let terminal = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = client_event_rx.recv().await {
+            match turn_payload(event) {
+                event @ (ServerEvent::Done { .. } | ServerEvent::Error { .. }) => {
+                    return Some(event);
+                }
+                _ => {}
+            }
+        }
+        None
+    })
+    .await
+    .expect("aborted turn must send a terminal event within 5s");
+    assert!(
+        matches!(terminal, Some(ServerEvent::Error { id: 7, .. })),
+        "aborted turn should end with Error for id 7"
+    );
+}
+
+#[tokio::test]
+async fn turn_aborted_by_cancel_path_does_not_send_extra_error() {
+    let _guard = crate::storage::lock_test_env();
+    let _runtime = IsolatedRuntimeDir::new();
+    let session_id = "session_cancel_abort_silent";
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let provider: Arc<dyn Provider> = Arc::new(StallingProvider {
+        entered: Arc::clone(&entered),
+    });
+    let registry = Registry::new(Arc::clone(&provider)).await;
+    let mut session = crate::session::Session::create_with_id(session_id.to_string(), None, None);
+    session.model = Some("stalling".to_string());
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
+        provider, registry, session, None,
+    )));
+
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel::<ServerEvent>();
+    let (processing_done_tx, _processing_done_rx) = mpsc::unbounded_channel();
+    let mut client_is_processing = false;
+    let mut processing_message_id = None;
+    let mut processing_session_id = None;
+    let mut processing_task = None;
+    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
+    let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
+    let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (swarm_event_tx, _) = broadcast::channel(8);
+    let swarm = SwarmStatusRefs {
+        members: &swarm_members,
+        swarms_by_id: &swarms_by_id,
+        event_history: &event_history,
+        event_counter: &event_counter,
+        event_tx: &swarm_event_tx,
+    };
+
+    start_processing_message(
+        ProcessingMessage {
+            jarvis_voice: false,
+            id: 9,
+            content: "stall until cancelled".to_string(),
+            images: Vec::new(),
+            system_reminder: None,
+            active_skill: None,
+            server_failover: false,
+        },
+        session_id,
+        &mut ProcessingState {
+            client_is_processing: &mut client_is_processing,
+            message_id: &mut processing_message_id,
+            session_id: &mut processing_session_id,
+            task: &mut processing_task,
+        },
+        &agent,
+        &client_event_tx,
+        &processing_done_tx,
+        Vec::new(),
+        &swarm,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("turn should reach the provider after claiming");
+
+    // A control handle for a different session id keeps the cancel from
+    // reaching the stalled turn cooperatively, so the 500ms wait expires and
+    // the cancel path aborts the task.
+    let control = SessionControlHandle::cancel_only(
+        "session_cancel_abort_silent_control",
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        InterruptSignal::new(),
+    );
+    cancel_processing_message(
+        &mut ProcessingState {
+            client_is_processing: &mut client_is_processing,
+            message_id: &mut processing_message_id,
+            session_id: &mut processing_session_id,
+            task: &mut processing_task,
+        },
+        &control,
+        &client_event_tx,
+        &swarm,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    // Let the aborted task's guard drop, then drain everything it sent.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut events = Vec::new();
+    while let Ok(event) = client_event_rx.try_recv() {
+        events.push(turn_payload(event));
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ServerEvent::Done { id: 9 })),
+        "cancel path should report Done for id 9, got {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ServerEvent::Error { .. })),
+        "cancel path already signalled; guard must not add an Error, got {events:?}"
+    );
+}
+
 #[tokio::test]
 async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attachments() {
     let _guard = crate::storage::lock_test_env();
