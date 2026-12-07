@@ -33,20 +33,28 @@ pub(super) struct BeforeAfterArgs {
 }
 
 fn scratch_ui_dir() -> PathBuf {
-    if let Ok(scratch) = jcode_env::var("JCODE_SCRATCH_DIR")
-        && !scratch.trim().is_empty()
-    {
-        return PathBuf::from(scratch).join("selfdev-ui");
+    crate::storage::scratch_dir()
+        .map(|dir| dir.join("selfdev-ui"))
+        .unwrap_or_else(|| std::env::temp_dir().join("jcode-selfdev-ui"))
+}
+
+#[cfg(test)]
+mod ui_diff_scratch_tests {
+    use super::*;
+
+    #[test]
+    fn ui_diff_scratch_dir_is_selfdev_ui_subdir() {
+        // Serialize against tests that mutate JCODE_HOME / JCODE_SCRATCH_DIR so
+        // the two resolver reads below see the same environment.
+        let _env_lock = crate::storage::lock_test_env();
+        let dir = scratch_ui_dir();
+        // Only the temp-dir fallback is allowed when no scratch root resolves;
+        // otherwise the UI dir must be the selfdev-ui child of the shared root.
+        match crate::storage::scratch_dir() {
+            Some(root) => assert_eq!(dir, root.join("selfdev-ui")),
+            None => assert_eq!(dir, std::env::temp_dir().join("jcode-selfdev-ui")),
+        }
     }
-    if let Ok(home) = jcode_env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".jcode")
-            .join("scratch")
-            .join("selfdev-ui");
-    }
-    std::env::temp_dir().join("jcode-selfdev-ui")
 }
 
 fn sanitize_slug(raw: &str) -> String {

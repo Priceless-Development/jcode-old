@@ -1,4 +1,4 @@
-//! Background cleanup for `~/.jcode/scratch`.
+//! Background cleanup for the tool scratch directory.
 //!
 //! The bash tool points `TMPDIR` and `JCODE_SCRATCH_DIR` at this directory and
 //! tells agents to put large temporary files there. Agents routinely clone
@@ -9,6 +9,14 @@
 //! This module removes top-level scratch entries whose newest modification
 //! (searched recursively) is older than a retention window, skipping anything
 //! that a live process is currently using as its working directory.
+//!
+//! Targets are the resolved default scratch directory (see
+//! `storage::default_scratch_dir`) and the legacy `<jcode home>/scratch` when
+//! it is a real directory, so content from older releases ages out without a
+//! migration step. A custom `JCODE_SCRATCH_DIR` is never pruned. "Custom"
+//! means its canonical path differs from the default and legacy directories:
+//! the bash tool exports the resolved default to child processes, so an
+//! inherited value equal to a Jcode-owned location does not disable pruning.
 
 use crate::storage;
 use std::path::{Path, PathBuf};
@@ -40,11 +48,13 @@ fn retention_from_env() -> Option<Duration> {
     (days > 0).then(|| Duration::from_secs(days * 24 * 60 * 60))
 }
 
-/// Remove stale entries from `~/.jcode/scratch`.
+/// Remove stale entries from the default scratch directory and the legacy
+/// `<jcode home>/scratch` directory.
 ///
 /// Best-effort and rate limited to one pass per day per machine, so it is safe
-/// to call from a background thread on every startup. Only the default scratch
-/// directory is cleaned. A custom `JCODE_SCRATCH_DIR` is never touched.
+/// to call from a background thread on every startup. A custom
+/// `JCODE_SCRATCH_DIR` (one that is not the default or legacy location) is
+/// never touched, even when nested inside a prune target.
 pub fn prune_stale_scratch() {
     let Some(retention) = retention_from_env() else {
         return;
@@ -52,28 +62,101 @@ pub fn prune_stale_scratch() {
     let Ok(base) = storage::jcode_dir() else {
         return;
     };
-    let scratch = base.join("scratch");
-    if !scratch.is_dir() || !prune_due(&base) {
+    if !prune_due(&base) {
         return;
     }
-    // /proc cwd links are canonical, so compare against the canonical path.
-    let scratch = std::fs::canonicalize(&scratch).unwrap_or(scratch);
-    let busy = busy_process_dirs();
-    let report = prune_stale_scratch_in(&scratch, SystemTime::now(), retention, &busy);
-    mark_pruned(&base);
-    if !report.removed.is_empty() {
-        crate::logging::info(&format!(
-            "scratch cleanup removed {} stale entr{} from {} (kept {})",
-            report.removed.len(),
-            if report.removed.len() == 1 {
-                "y"
-            } else {
-                "ies"
-            },
-            scratch.display(),
-            report.kept
-        ));
+    let explicit = jcode_env::var_os("JCODE_SCRATCH_DIR")
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from);
+    let (targets, custom) = scratch_prune_plan(
+        storage::default_scratch_dir(),
+        Some(base.join("scratch")),
+        explicit,
+    );
+    if targets.is_empty() {
+        return;
     }
+    let busy = protected_dirs(custom, busy_process_dirs());
+    for scratch in &targets {
+        let report = prune_stale_scratch_in(scratch, SystemTime::now(), retention, &busy);
+        if !report.removed.is_empty() {
+            crate::logging::info(&format!(
+                "scratch cleanup removed {} stale entr{} from {} (kept {})",
+                report.removed.len(),
+                if report.removed.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
+                scratch.display(),
+                report.kept
+            ));
+        }
+    }
+    mark_pruned(&base);
+}
+
+/// Directories a prune pass should walk, canonicalized and deduplicated.
+///
+/// See [`scratch_prune_plan`] for the rules.
+#[cfg(test)]
+fn scratch_prune_targets(
+    default: Option<PathBuf>,
+    legacy: Option<PathBuf>,
+    explicit: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    scratch_prune_plan(default, legacy, explicit).0
+}
+
+/// Returns `(targets, custom)`: the directories a prune pass should walk
+/// (canonicalized, deduplicated) and the custom scratch directory to protect.
+///
+/// - `default` is included when it is an existing directory.
+/// - `legacy` is included only when it is a real directory, not a symlink, and
+///   resolves to a different location than `default`. A symlink is skipped so
+///   its target is never walked twice.
+/// - `explicit` (`JCODE_SCRATCH_DIR`) is "custom" only when its canonical path
+///   differs from both the canonical default and canonical legacy directories.
+///   The bash tool exports the resolved default to every child, so an explicit
+///   value equal to a Jcode-owned location is not a user choice: that location
+///   is still pruned and `custom` is `None`.
+/// - A custom directory is never pruned: any target equal to or beneath it is
+///   dropped, and it is returned as `custom` so the caller can protect it when
+///   it is nested inside a target (see [`protected_dirs`]).
+fn scratch_prune_plan(
+    default: Option<PathBuf>,
+    legacy: Option<PathBuf>,
+    explicit: Option<PathBuf>,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let explicit = explicit.map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
+    let default = default
+        .filter(|dir| dir.is_dir())
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    let legacy = legacy
+        .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()))
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    let custom =
+        explicit.filter(|dir| Some(dir) != default.as_ref() && Some(dir) != legacy.as_ref());
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for candidate in [default, legacy].into_iter().flatten() {
+        if let Some(custom) = &custom
+            && candidate.starts_with(custom)
+        {
+            continue;
+        }
+        if !targets.contains(&candidate) {
+            targets.push(candidate);
+        }
+    }
+    (targets, custom)
+}
+
+/// Directories whose containing scratch entries must be kept: live process
+/// directories plus the custom scratch directory, so a custom directory nested
+/// inside a prune target is not removed as a stale top-level entry.
+fn protected_dirs(custom: Option<PathBuf>, mut busy: Vec<PathBuf>) -> Vec<PathBuf> {
+    busy.extend(custom);
+    busy
 }
 
 /// True when the last completed pass is older than the interval. The marker
@@ -272,5 +355,124 @@ mod tests {
         assert_eq!(report.removed.len(), 1);
         assert!(!entry.exists());
         assert!(outside.path().join("precious").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_prune_legacy_content_ages_out() {
+        let home = tempfile::tempdir().expect("home");
+        let default = tempfile::tempdir().expect("default");
+        let legacy = home.path().join("scratch");
+        fs::create_dir_all(&legacy).unwrap();
+        let stale = legacy.join("old-clone");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("f"), b"x").unwrap();
+        age(&stale.join("f"), 30 * DAY);
+        age(&stale, 30 * DAY);
+        let fresh = legacy.join("fresh");
+        fs::write(&fresh, b"y").unwrap();
+
+        let targets = scratch_prune_targets(
+            Some(default.path().to_path_buf()),
+            Some(legacy.clone()),
+            None,
+        );
+        let legacy_canon = fs::canonicalize(&legacy).unwrap();
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains(&legacy_canon));
+
+        let report = prune_stale_scratch_in(&legacy_canon, SystemTime::now(), 7 * DAY, &[]);
+        assert_eq!(report.removed.len(), 1);
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+    }
+
+    #[test]
+    fn scratch_prune_custom_scratch_is_never_a_target() {
+        let home = tempfile::tempdir().expect("home");
+        let custom = tempfile::tempdir().expect("custom");
+        let legacy = home.path().join("scratch");
+        fs::create_dir_all(&legacy).unwrap();
+
+        // Explicit equal to the default is Jcode-owned, not custom: the
+        // default is still pruned and nothing extra is protected.
+        let (targets, custom_dir) = scratch_prune_plan(
+            Some(custom.path().to_path_buf()),
+            None,
+            Some(custom.path().to_path_buf()),
+        );
+        assert_eq!(targets, vec![fs::canonicalize(custom.path()).unwrap()]);
+        assert_eq!(custom_dir, None);
+
+        // A default nested under a different custom dir is protected. The
+        // legacy dir sits outside the override, so it may still be a target.
+        let nested = custom.path().join("inner");
+        fs::create_dir_all(&nested).unwrap();
+        let (targets, custom_dir) = scratch_prune_plan(
+            Some(nested),
+            Some(legacy.clone()),
+            Some(custom.path().to_path_buf()),
+        );
+        let custom_canon = fs::canonicalize(custom.path()).unwrap();
+        assert_eq!(custom_dir, Some(custom_canon.clone()));
+        assert!(
+            targets.iter().all(|t| !t.starts_with(&custom_canon)),
+            "custom override must not be pruned: {targets:?}"
+        );
+        assert_eq!(targets, vec![fs::canonicalize(&legacy).unwrap()]);
+    }
+
+    #[test]
+    fn scratch_prune_explicit_equal_to_legacy_is_not_custom() {
+        let home = tempfile::tempdir().expect("home");
+        let default = tempfile::tempdir().expect("default");
+        let legacy = home.path().join("scratch");
+        fs::create_dir_all(&legacy).unwrap();
+        let (targets, custom) = scratch_prune_plan(
+            Some(default.path().to_path_buf()),
+            Some(legacy.clone()),
+            Some(legacy.clone()),
+        );
+        assert_eq!(custom, None);
+        assert_eq!(targets.len(), 2);
+    }
+
+    #[test]
+    fn scratch_prune_custom_nested_in_default_is_kept() {
+        let default = tempfile::tempdir().expect("default");
+        let mine = default.path().join("mine");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("f"), b"x").unwrap();
+        age(&mine.join("f"), 30 * DAY);
+        age(&mine, 30 * DAY);
+        let stale = default.path().join("stale");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("f"), b"x").unwrap();
+        age(&stale.join("f"), 30 * DAY);
+        age(&stale, 30 * DAY);
+
+        let (targets, custom) =
+            scratch_prune_plan(Some(default.path().to_path_buf()), None, Some(mine.clone()));
+        assert_eq!(targets, vec![fs::canonicalize(default.path()).unwrap()]);
+        assert_eq!(custom, Some(fs::canonicalize(&mine).unwrap()));
+
+        let protected = protected_dirs(custom, Vec::new());
+        let report = prune_stale_scratch_in(&targets[0], SystemTime::now(), 7 * DAY, &protected);
+        assert_eq!(report.removed.len(), 1);
+        assert!(mine.join("f").exists(), "custom dir must be kept");
+        assert!(!stale.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_prune_legacy_symlink_to_default_is_walked_once() {
+        let home = tempfile::tempdir().expect("home");
+        let default = tempfile::tempdir().expect("default");
+        let legacy = home.path().join("scratch");
+        std::os::unix::fs::symlink(default.path(), &legacy).unwrap();
+
+        let targets = scratch_prune_targets(Some(default.path().to_path_buf()), Some(legacy), None);
+        let default_canon = fs::canonicalize(default.path()).unwrap();
+        assert_eq!(targets, vec![default_canon]);
     }
 }

@@ -79,3 +79,34 @@ fn build_shell_command_uses_disk_backed_scratch_directory() {
     assert_eq!(paths, vec![expected.as_str(), expected.as_str()]);
     assert!(std::path::Path::new(&expected).is_dir());
 }
+
+#[cfg(unix)]
+#[test]
+fn build_shell_command_scratch_defaults_to_cache_when_home_unset() {
+    let _env_lock = crate::storage::lock_test_env();
+    // Both overrides removed for this test only; EnvVarGuard restores them on drop.
+    let _no_override = jcode_env::EnvVarGuard::remove("JCODE_SCRATCH_DIR");
+    let _no_home = jcode_env::EnvVarGuard::remove("JCODE_HOME");
+    // Redirect the cache root so the test never creates dirs in the real user
+    // cache. jcode_env::cache_dir honors XDG_CACHE_HOME on Linux only.
+    let cache_root = tempfile::tempdir().expect("cache tempdir");
+    let _cache = jcode_env::EnvVarGuard::set("XDG_CACHE_HOME", cache_root.path());
+    let expected = crate::storage::scratch_dir().expect("default scratch directory");
+    #[cfg(target_os = "linux")]
+    assert_eq!(expected, cache_root.path().join("jcode/scratch"));
+    assert!(
+        expected.ends_with("jcode/scratch") || expected.ends_with(".jcode/scratch"),
+        "unexpected default scratch directory: {}",
+        expected.display()
+    );
+    let output = build_shell_command("printf '%s\\n%s\\n' \"$TMPDIR\" \"$JCODE_SCRATCH_DIR\"")
+        .as_std_mut()
+        .output()
+        .expect("run bash command");
+    assert!(output.status.success(), "bash command should succeed");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8 scratch paths");
+    let paths = stdout.lines().collect::<Vec<_>>();
+    let expected = expected.to_string_lossy().into_owned();
+    assert_eq!(paths, vec![expected.as_str(), expected.as_str()]);
+    assert!(std::path::Path::new(&expected).is_dir());
+}

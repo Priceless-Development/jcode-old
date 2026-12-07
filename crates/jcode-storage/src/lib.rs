@@ -88,6 +88,9 @@ pub use active_pids::{
     unregister_active_pid, user_session_counts, user_session_presence,
 };
 
+mod scratch;
+pub use scratch::{default_scratch_dir, scratch_dir};
+
 mod session_lease;
 pub use session_lease::{
     SessionLease, SessionLeaseBlock, read_session_lease, remove_session_lease, session_lease_block,

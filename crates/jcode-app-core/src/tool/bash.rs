@@ -618,14 +618,7 @@ fn spawn_detached_progress_follower(task_id: String, output_file: std::path::Pat
 
 #[cfg(not(windows))]
 fn tool_scratch_dir() -> Option<std::path::PathBuf> {
-    let dir = jcode_env::var_os("JCODE_SCRATCH_DIR")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            crate::storage::jcode_dir()
-                .ok()
-                .map(|dir| dir.join("scratch"))
-        })?;
+    let dir = crate::storage::scratch_dir()?;
     crate::storage::ensure_dir(&dir).ok()?;
     Some(dir)
 }
