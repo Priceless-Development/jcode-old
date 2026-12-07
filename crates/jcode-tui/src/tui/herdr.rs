@@ -632,4 +632,312 @@ mod tests {
         assert_eq!(calls.len(), 1, "no state-only retry expected: {calls:?}");
         assert!(calls[0].contains(" -- jcode --resume session_fox_1"));
     }
+
+    /// A `herdr` stub placed first on `PATH` that appends each call's argv to
+    /// `calls.log` beside it. Holds the shared test-env lock for its lifetime,
+    /// so tests that also take `lock_test_env()` run serially with it. Tests
+    /// that read `PATH` without that lock can still see the stub, and restoring
+    /// `PATH` on drop only undoes it once the lock is released.
+    #[cfg(unix)]
+    struct PathHerdrStub {
+        dir: std::path::PathBuf,
+        prev_path: Option<std::ffi::OsString>,
+        _env_lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(unix)]
+    impl PathHerdrStub {
+        fn install() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let env_lock = crate::storage::lock_test_env();
+            let dir = std::env::temp_dir().join(format!(
+                "jcode-herdr-path-stub-{}-{}",
+                std::process::id(),
+                next_seq()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            // The script is spawned by bare name through the overlay `PATH`,
+            // so `$0` is not reliable for locating the log. Embed the log path
+            // instead, with single quotes escaped for the shell.
+            let log = dir.join("calls.log");
+            let quoted_log = log.display().to_string().replace('\'', r"'\''");
+            let bin = dir.join("herdr");
+            std::fs::write(
+                &bin,
+                format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let prev_path = jcode_env::var_os("PATH");
+            let mut paths = vec![dir.clone()];
+            paths.extend(std::env::split_paths(
+                prev_path.as_deref().unwrap_or_default(),
+            ));
+            jcode_env::set_var("PATH", std::env::join_paths(paths).unwrap());
+            Self {
+                dir,
+                prev_path,
+                _env_lock: env_lock,
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("calls.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for PathHerdrStub {
+        fn drop(&mut self) {
+            match self.prev_path.take() {
+                Some(prev) => jcode_env::set_var("PATH", prev),
+                None => jcode_env::remove_var("PATH"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn working_idle_and_release_reach_path_herdr_with_pane_id() {
+        let stub = PathHerdrStub::install();
+        // `HERDR_BIN_PATH` is the bare name, so the spawn resolves through the
+        // overlay `PATH` and hits the stub.
+        let env = HerdrEnv::from_lookup(|key| match key {
+            "HERDR_ENV" => Some("1".into()),
+            "HERDR_SOCKET_PATH" => Some("/tmp/herdr-test.sock".into()),
+            "HERDR_BIN_PATH" => Some("herdr".into()),
+            "HERDR_PANE_ID" => Some("pane-test-7".into()),
+            _ => None,
+        })
+        .expect("HERDR_* vars should activate the reporter");
+
+        send_report(
+            &env,
+            StateReport {
+                state: AgentState::Working,
+                session_id: None,
+                resume_argv: None,
+            },
+        );
+        send_report(
+            &env,
+            StateReport {
+                state: AgentState::Idle,
+                session_id: None,
+                resume_argv: None,
+            },
+        );
+        // `release()` is one-shot on the process-global reporter (it sets
+        // `released` for good), so calling it here would silence reporting for
+        // every later test. Run the same argv it builds instead.
+        run_herdr(&env.bin, &release_args(&env.pane_id, next_seq()));
+
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 3, "unexpected herdr calls: {calls:?}");
+        assert!(
+            calls[0].starts_with(
+                "pane report-agent pane-test-7 --source jcode --agent jcode --state working --seq "
+            ),
+            "working report: {}",
+            calls[0]
+        );
+        assert!(
+            calls[1].starts_with(
+                "pane report-agent pane-test-7 --source jcode --agent jcode --state idle --seq "
+            ),
+            "idle report: {}",
+            calls[1]
+        );
+        assert!(
+            calls[2]
+                .starts_with("pane release-agent pane-test-7 --source jcode --agent jcode --seq "),
+            "release: {}",
+            calls[2]
+        );
+    }
+
+    /// Drives the public `sync()` entry point, which a turn calls on every
+    /// tick. `REPORTER` is a process-global `OnceLock` that reads the env once,
+    /// so the test body runs in a child process with a fresh reporter. The
+    /// parent takes the env lock once and spawns the child with real `HERDR_*`
+    /// and `PATH` values, since the child cannot see this process's overlay.
+    #[cfg(unix)]
+    #[test]
+    fn sync_turn_transitions_reach_path_herdr_in_order() {
+        const CHILD: &str = "JCODE_HERDR_SYNC_CHILD";
+        const LOG: &str = "JCODE_HERDR_SYNC_LOG";
+        if let Some(log) = std::env::var_os(LOG) {
+            // Child: `sync()` only queues the report and the worker thread
+            // sends it. The worker keeps only the latest pending report, so
+            // back-to-back calls can drop one. Wait for each line before the
+            // next transition, as a real turn does across UI ticks.
+            let wait_for_lines = |count: usize| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline {
+                    let sent = std::fs::read_to_string(&log).unwrap_or_default();
+                    if sent.lines().count() >= count {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                false
+            };
+            sync(AgentState::Working, None);
+            assert!(wait_for_lines(1), "working report not sent");
+            sync(AgentState::Idle, None);
+            assert!(wait_for_lines(2), "idle report not sent");
+        }
+        if std::env::var_os(CHILD).is_some() {
+            return;
+        }
+
+        use std::os::unix::fs::PermissionsExt;
+        let _env_lock = crate::storage::lock_test_env();
+        let dir = std::env::temp_dir().join(format!(
+            "jcode-herdr-sync-{}-{}",
+            std::process::id(),
+            next_seq()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls.log");
+        let bin = dir.join("herdr");
+        let quoted_log = log.display().to_string().replace('\'', r"'\''");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tui::herdr::tests::sync_turn_transitions_reach_path_herdr_in_order",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(LOG, &log)
+            .env("HERDR_ENV", "1")
+            .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
+            .env("HERDR_BIN_PATH", "herdr")
+            .env("HERDR_PANE_ID", "pane-test-8")
+            .env("PATH", path)
+            .status()
+            .expect("spawn child test process");
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<&str> = lines.lines().collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success(), "child sync run failed: {status:?}");
+        assert_eq!(calls.len(), 2, "expected working then idle: {calls:?}");
+        assert!(
+            calls[0].starts_with(
+                "pane report-agent pane-test-8 --source jcode --agent jcode --state working --seq "
+            ),
+            "working report: {}",
+            calls[0]
+        );
+        assert!(
+            calls[1].starts_with(
+                "pane report-agent pane-test-8 --source jcode --agent jcode --state idle --seq "
+            ),
+            "idle report: {}",
+            calls[1]
+        );
+    }
+
+    /// Drives the public `release()` entry point that `tui_launch` calls on
+    /// quit. It is one-shot on the process-global reporter, so it runs in a
+    /// child process, like the sync test above.
+    #[cfg(unix)]
+    #[test]
+    fn release_on_quit_reaches_path_herdr_after_idle() {
+        const LOG: &str = "JCODE_HERDR_RELEASE_LOG";
+        if let Some(log) = std::env::var_os(LOG) {
+            sync(AgentState::Idle, None);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let sent = std::fs::read_to_string(&log).unwrap_or_default();
+                if sent.lines().count() >= 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            release();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let sent = std::fs::read_to_string(&log).unwrap_or_default();
+                if sent.lines().count() >= 2 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("release report not sent");
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let _env_lock = crate::storage::lock_test_env();
+        let dir = std::env::temp_dir().join(format!(
+            "jcode-herdr-release-{}-{}",
+            std::process::id(),
+            next_seq()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls.log");
+        let bin = dir.join("herdr");
+        let quoted_log = log.display().to_string().replace('\'', r"'\''");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tui::herdr::tests::release_on_quit_reaches_path_herdr_after_idle",
+                "--nocapture",
+            ])
+            .env(LOG, &log)
+            .env("HERDR_ENV", "1")
+            .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
+            .env("HERDR_BIN_PATH", "herdr")
+            .env("HERDR_PANE_ID", "pane-test-9")
+            .env("PATH", path)
+            .status()
+            .expect("spawn child test process");
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<&str> = lines.lines().collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success(), "child release run failed: {status:?}");
+        assert_eq!(calls.len(), 2, "expected idle then release: {calls:?}");
+        assert!(
+            calls[0].starts_with(
+                "pane report-agent pane-test-9 --source jcode --agent jcode --state idle --seq "
+            ),
+            "idle report: {}",
+            calls[0]
+        );
+        assert!(
+            calls[1]
+                .starts_with("pane release-agent pane-test-9 --source jcode --agent jcode --seq "),
+            "release: {}",
+            calls[1]
+        );
+    }
 }
