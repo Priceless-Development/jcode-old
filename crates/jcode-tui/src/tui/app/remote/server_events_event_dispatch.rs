@@ -70,6 +70,8 @@ pub(in crate::tui::app) fn handle_server_event(
                     app.processing_started.get_or_insert_with(Instant::now);
                     app.last_stream_activity = Some(Instant::now());
                     app.status = ProcessingStatus::Streaming;
+                    // Attach mid-turn: report `working` now, not on the next UI tick.
+                    app.sync_herdr_agent_state();
                     return true;
                 }
             }

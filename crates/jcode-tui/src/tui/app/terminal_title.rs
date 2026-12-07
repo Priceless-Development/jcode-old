@@ -497,9 +497,11 @@ mod sink_tests {
 
     #[test]
     fn terminal_title_bell_silent_on_working() {
-        assert!(bytes(all_on(), SinkState::Working)
-            .iter()
-            .all(|b| *b != 0x07));
+        assert!(
+            bytes(all_on(), SinkState::Working)
+                .iter()
+                .all(|b| *b != 0x07)
+        );
     }
 
     #[test]
@@ -697,7 +699,10 @@ mod sink_tests {
             1,
             "herdr_cli = false must not send a blocked report; only the control marker is expected: {calls:?}"
         );
-        assert!(!calls.iter().any(|c| c.contains("--state blocked")), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.contains("--state blocked")),
+            "{calls:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -737,11 +742,27 @@ mod sink_tests {
         app.sync_herdr_agent_state();
         app.is_processing = false;
         app.sync_herdr_agent_state();
+        // The hook writes on a worker thread, and this child exits when the body
+        // returns. Wait for the two expected lines first, or the parent reads a
+        // partial file.
+        if let Some(out) = jcode_env::var_os(TUI_JSON_OUT) {
+            let out = std::path::PathBuf::from(out);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if std::fs::read_to_string(&out).is_ok_and(|t| t.lines().count() >= 2) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
     }
 
     /// Env var that marks the TUI JSON child process.
     #[cfg(unix)]
     const TUI_JSON_CHILD: &str = "JCODE_TT_TUI_JSON_CHILD";
+    /// Env var holding the file the child's JSON hook appends to.
+    #[cfg(unix)]
+    const TUI_JSON_OUT: &str = "JCODE_TT_TUI_JSON_OUT";
 
     /// Runs the TUI JSON child with a real `json_hook` writing to a file, and
     /// returns the `state` values the hook wrote, in order.
@@ -766,6 +787,7 @@ mod sink_tests {
         let status = std::process::Command::new(exe)
             .args(["--exact", test_path, "--include-ignored", "--nocapture"])
             .env(TUI_JSON_CHILD, "1")
+            .env(TUI_JSON_OUT, &out)
             .env("JCODE_HOME", &home)
             .env("HERDR_ENV", "0")
             .status()

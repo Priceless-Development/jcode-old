@@ -493,3 +493,148 @@ fn mid_turn_attach_turn_state_marks_processing() {
     assert!(app.remote_turn_fence.active.is_some());
     assert!(app.is_processing);
 }
+
+/// Sink-level checks for openspec 3.4: an attach with an active `TurnState`
+/// must reach the status sink as `working` before any stream event. Each case
+/// runs in a child process because the sink dedupes on process-global state and
+/// the JSON hook runs on a worker thread.
+#[cfg(unix)]
+mod status_event {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Marks the child process and selects the attach case it runs.
+    const ATTACH_CHILD: &str = "JCODE_TT_ATTACH_CHILD";
+    /// File the child's JSON status hook appends to.
+    const ATTACH_OUT: &str = "JCODE_TT_ATTACH_OUT";
+
+    /// Attaches with `TurnState`, then sends a control `idle` through the same
+    /// sink. The sink is ordered, so once the control line is on disk any
+    /// earlier attach line is already on disk too.
+    fn attach_child_body(active: bool) {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.runtime_mode = crate::tui::app::AppRuntimeMode::RemoteClient;
+        app.is_remote = true;
+        app.remote_session_id = Some("ses_attach".to_string());
+        app.suppress_terminal_title_updates = false;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let mut remote = RemoteConnection::dummy();
+        handle_server_event(
+            &mut app,
+            ServerEvent::TurnState {
+                session_id: "ses_attach".into(),
+                runtime_generation: "runtime".into(),
+                latest_turn_id: 5,
+                turn_id: active.then_some(5),
+            },
+            &mut remote,
+        );
+        if active {
+            // The sink line must exist before the first stream event is applied.
+            assert!(
+                wait_for_state_line("working"),
+                "attach did not write working before the stream event"
+            );
+            handle_server_event(
+                &mut app,
+                scoped(
+                    "runtime",
+                    5,
+                    ServerEvent::TextDelta {
+                        text: "hello".into(),
+                    },
+                ),
+                &mut remote,
+            );
+        }
+        app.is_processing = false;
+        app.sync_herdr_agent_state();
+        wait_for_state_line("idle");
+    }
+
+    /// Polls the JSON hook file until a line with `state` `want` appears, or 5s pass.
+    fn wait_for_state_line(want: &str) -> bool {
+        let out = std::path::PathBuf::from(jcode_env::var_os(ATTACH_OUT).expect("out path"));
+        let needle = format!("\"{want}\"");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if std::fs::read_to_string(&out).is_ok_and(|t| t.lines().any(|l| l.contains(&needle))) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// Runs one attach case in a child process and returns the `state` values
+    /// the JSON hook wrote, in order.
+    fn run_attach_child(case: &str, test_path: &str) -> Vec<String> {
+        let root =
+            std::env::temp_dir().join(format!("jcode-tt-attach-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let out = root.join("status.jsonl");
+        let quoted = out.display().to_string().replace('\'', r"'\''");
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[status]\njson_hook = \"cat >> '{quoted}'\"\n"),
+        )
+        .unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args(["--exact", test_path, "--include-ignored", "--nocapture"])
+            .env(ATTACH_CHILD, case)
+            .env(ATTACH_OUT, &out)
+            .env("JCODE_HOME", &home)
+            .env("HERDR_ENV", "0")
+            .status()
+            .expect("spawn attach child");
+        let states: Vec<String> = std::fs::read_to_string(&out)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).expect("valid json line");
+                v["state"].as_str().unwrap_or("").to_string()
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(status.success(), "attach child {case} failed: {status:?}");
+        states
+    }
+
+    #[test]
+    fn attach_active_turn_sends_working_before_any_stream_event() {
+        if jcode_env::var(ATTACH_CHILD).ok().as_deref() == Some("active") {
+            attach_child_body(true);
+            return;
+        }
+        let states = run_attach_child(
+            "active",
+            "tui::app::remote::server_events::turn_identity_tests::status_event::attach_active_turn_sends_working_before_any_stream_event",
+        );
+        assert_eq!(
+            states,
+            vec!["working".to_string(), "idle".to_string()],
+            "attach with an active TurnState must write working first, before the control idle"
+        );
+    }
+
+    #[test]
+    fn attach_idle_turn_sends_no_working() {
+        if jcode_env::var(ATTACH_CHILD).ok().as_deref() == Some("idle") {
+            attach_child_body(false);
+            return;
+        }
+        let states = run_attach_child(
+            "idle",
+            "tui::app::remote::server_events::turn_identity_tests::status_event::attach_idle_turn_sends_no_working",
+        );
+        assert!(
+            !states.iter().any(|s| s == "working"),
+            "attach with no active turn must not write working: {states:?}"
+        );
+        assert_eq!(states, vec!["idle".to_string()]);
+    }
+}
