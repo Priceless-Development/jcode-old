@@ -580,3 +580,166 @@ mod durable_error_tests {
         drop(agent.lock().await);
     }
 }
+
+#[cfg(test)]
+mod status_event {
+    use super::*;
+    use crate::message::{Message, ToolDefinition};
+    use crate::provider::{EventStream, Provider};
+    use crate::tool::Registry;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc;
+
+    const PANIC_MESSAGE: &str = "provider exploded";
+
+    #[derive(Default)]
+    struct PanickingProvider(AtomicU64);
+
+    #[async_trait::async_trait]
+    impl Provider for PanickingProvider {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<EventStream> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("{}", PANIC_MESSAGE);
+        }
+
+        fn name(&self) -> &str {
+            "mock"
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self::default())
+        }
+    }
+
+    /// Drives a real tracked turn whose provider panics, then checks the
+    /// final live status. Spec 3.3 expects `idle`; the code publishes
+    /// `failed` (see `update_member_status_with_report` in the `Err` arm), so
+    /// this test pins the current terminal state and documents that gap.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn panic_in_turn_publishes_terminal_live_status() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        struct RestoreHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => crate::env::set_var("JCODE_HOME", value),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+            }
+        }
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+        crate::env::set_var("JCODE_HOME", home.path());
+
+        let provider = Arc::new(PanickingProvider::default());
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        agent.set_memory_enabled(false);
+        let session_id = agent.session_id().to_string();
+        let agent = Arc::new(Mutex::new(agent));
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let member = SwarmMember {
+            session_id: session_id.clone(),
+            event_tx,
+            event_txs: HashMap::new(),
+            working_dir: None,
+            swarm_id: None,
+            swarm_enabled: true,
+            status: "ready".into(),
+            detail: None,
+            friendly_name: Some("panicking-worker".into()),
+            report_back_to_session_id: None,
+            latest_completion_report: None,
+            role: "agent".into(),
+            joined_at: Instant::now(),
+            last_status_change: Instant::now(),
+            is_headless: true,
+            output_tail: None,
+            todo_progress: None,
+            todo_items: Vec::new(),
+            runtime: crate::protocol::SwarmMemberRuntime::default(),
+            task_label: None,
+        };
+        let members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
+        let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
+        let event_history = Arc::new(RwLock::new(VecDeque::new()));
+        let event_counter = Arc::new(AtomicU64::new(0));
+        let (swarm_event_tx, _) = broadcast::channel(16);
+        let swarm = LiveTurnSwarmContext::new(
+            &members,
+            &swarms_by_id,
+            &event_history,
+            &event_counter,
+            &swarm_event_tx,
+        );
+
+        assert!(
+            spawn_tracked_live_turn(
+                &session_id,
+                agent.clone().lock_owned().await,
+                "panic worker".into(),
+                None,
+                None,
+                None,
+                swarm,
+            )
+            .await
+        );
+
+        let (stop_reason, error_message) = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut stop_reason = None;
+            loop {
+                let event = event_rx.recv().await.expect("live turn event stream");
+                let payload = match event {
+                    ServerEvent::TurnEvent { event, .. } => *event,
+                    event => event,
+                };
+                match payload {
+                    ServerEvent::TurnStopped { reason, .. } => stop_reason = Some(reason),
+                    ServerEvent::Error { id, message, .. } => {
+                        assert_eq!(id, 0);
+                        break (stop_reason, message);
+                    }
+                    ServerEvent::Done { .. } => panic!("panicked turn emitted Done"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("panicked live turn must terminate");
+
+        assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            stop_reason,
+            Some(crate::protocol::TurnStopReason::Crash),
+            "catch_live_turn_panic must classify the unwind as Crash"
+        );
+        assert_eq!(
+            error_message,
+            format!("Processing task panicked: {PANIC_MESSAGE}")
+        );
+        assert_eq!(members.read().await[&session_id].status, "failed");
+
+        // Read after the event loop above has drained the terminal events, so
+        // the projection reflects the turn's final status. This does not check
+        // that the status was published before `Error` was sent.
+        let final_status = super::super::live_status::snapshot(&session_id)
+            .expect("live status projection exists for the turn");
+        assert_eq!(final_status.phase, "failed");
+        assert_eq!(
+            final_status.stop_reason.as_deref(),
+            Some(format!("Processing task panicked: {PANIC_MESSAGE}").as_str())
+        );
+
+        super::super::live_status::forget(&session_id);
+        // Join the agent reservation before dropping the isolated test home.
+        drop(agent.lock().await);
+    }
+}
