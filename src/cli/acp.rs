@@ -381,12 +381,14 @@ impl DaemonSession {
 
 #[derive(Clone)]
 struct AcpRuntime {
-    stdout: Arc<Mutex<tokio::io::Stdout>>,
+    stdout: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
     sessions: Arc<Mutex<HashMap<String, Arc<DaemonSession>>>>,
     profile: AcpProfile,
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    /// Mirrors `[status] acp`. Gates `agent_status` notifications.
+    status_acp: bool,
 }
 
 impl AcpRuntime {
@@ -397,12 +399,13 @@ impl AcpRuntime {
         provider_profile: Option<String>,
     ) -> Self {
         Self {
-            stdout: Arc::new(Mutex::new(tokio::io::stdout())),
+            stdout: Arc::new(Mutex::new(Box::new(tokio::io::stdout()))),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             profile,
             provider_choice,
             model,
             provider_profile,
+            status_acp: crate::config::config().status.acp,
         }
     }
 
@@ -1291,6 +1294,15 @@ impl AcpRuntime {
             })
             .await;
         if let Err(err) = send_result {
+            // Best-effort: a failed status write must not skip cleanup or mask `err`.
+            let _ = self.write_agent_status(&session.session_id, "failed").await;
+            cleanup_prompt_state(&session).await;
+            return Err(err);
+        }
+        if let Err(err) = self
+            .write_agent_status(&session.session_id, "working")
+            .await
+        {
             cleanup_prompt_state(&session).await;
             return Err(err);
         }
@@ -1302,6 +1314,7 @@ impl AcpRuntime {
             let event = match session.read_event().await {
                 Ok(event) => event,
                 Err(err) => {
+                    let _ = self.write_agent_status(&session.session_id, "failed").await;
                     cleanup_prompt_state(&session).await;
                     return Err(err);
                 }
@@ -1313,18 +1326,23 @@ impl AcpRuntime {
             outcome.observe(&event, prompt_id);
             match event {
                 ServerEvent::Ack { .. } => {}
-                ServerEvent::Done { id } if id == prompt_id => break,
+                ServerEvent::Done { id } if id == prompt_id => {
+                    let _ = self.write_agent_status(&session.session_id, "idle").await;
+                    break;
+                }
                 ServerEvent::Interrupted
                 | ServerEvent::TurnStopped { .. }
                 | ServerEvent::ProviderGuardrail { .. } => {}
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
+                        let _ = self.write_agent_status(&session.session_id, "idle").await;
                         cleanup_prompt_state(&session).await;
                         self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
                             .await?;
                         return Ok(());
                     }
+                    let _ = self.write_agent_status(&session.session_id, "failed").await;
                     cleanup_prompt_state(&session).await;
                     self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
                         .await?;
@@ -1562,6 +1580,25 @@ impl AcpRuntime {
             "method": method,
             "params": params,
         }))
+        .await
+    }
+
+    /// Emits `agent_status` (`working`, `idle`, or `failed`) as a
+    /// `session/update`. Custom kind: ACP has no standard status update.
+    async fn write_agent_status(&self, session_id: &str, state: &str) -> Result<()> {
+        if !self.status_acp {
+            return Ok(());
+        }
+        self.write_notification(
+            "session/update",
+            json!({
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "agent_status",
+                    "state": state,
+                }
+            }),
+        )
         .await
     }
 
@@ -1983,6 +2020,271 @@ mod turn_envelope_tests {
         .await
         .expect("wrapped Done must terminate request waiter")
         .unwrap();
+    }
+
+    async fn run_status_prompt(status_acp: bool) -> Vec<Value> {
+        use tokio::io::AsyncReadExt as _;
+        let (sink_writer, mut sink_reader) = tokio::io::duplex(64 * 1024);
+        let sink: Box<dyn tokio::io::AsyncWrite + Send + Unpin> = Box::new(sink_writer);
+        let runtime = AcpRuntime {
+            stdout: Arc::new(Mutex::new(sink)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            profile: AcpProfile::Standard,
+            provider_choice: ProviderChoice::Claude,
+            model: None,
+            provider_profile: None,
+            status_acp,
+        };
+        let (client, peer) = crate::transport::stream_pair().unwrap();
+        let (reader, writer) = client.into_split();
+        let (peer_reader, mut peer_writer) = peer.into_split();
+        let daemon = tokio::spawn(async move {
+            let mut peer_reader = BufReader::new(peer_reader);
+            let mut line = String::new();
+            peer_reader.read_line(&mut line).await.unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let Request::Message { id, .. } = request else {
+                panic!("expected a message request");
+            };
+            let mut done = serde_json::to_string(&ServerEvent::Done { id }).unwrap();
+            done.push('\n');
+            peer_writer.write_all(done.as_bytes()).await.unwrap();
+        });
+        let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            runtime.run_prompt(json!(7), session, "hello".into(), Vec::new(), None),
+        )
+        .await
+        .expect("prompt should finish")
+        .unwrap();
+        daemon.await.unwrap();
+        drop(runtime);
+        let mut output = String::new();
+        sink_reader.read_to_string(&mut output).await.unwrap();
+        output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn acp_prompt_emits_agent_status_only_when_status_acp_is_enabled() {
+        let enabled = run_status_prompt(true).await;
+        let states: Vec<&str> = enabled
+            .iter()
+            .filter(|line| line["params"]["update"]["sessionUpdate"] == "agent_status")
+            .map(|line| line["params"]["update"]["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["working", "idle"]);
+        assert!(enabled.iter().any(|line| line.get("result").is_some()));
+
+        let disabled = run_status_prompt(false).await;
+        assert!(
+            disabled
+                .iter()
+                .all(|line| line["params"]["update"]["sessionUpdate"] != "agent_status"),
+            "status.acp = false must emit no agent_status"
+        );
+        assert!(disabled.iter().any(|line| line.get("result").is_some()));
+    }
+
+    async fn run_failing_status_prompt() -> Vec<Value> {
+        use tokio::io::AsyncReadExt as _;
+        let (sink_writer, mut sink_reader) = tokio::io::duplex(64 * 1024);
+        let sink: Box<dyn tokio::io::AsyncWrite + Send + Unpin> = Box::new(sink_writer);
+        let runtime = AcpRuntime {
+            stdout: Arc::new(Mutex::new(sink)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            profile: AcpProfile::Standard,
+            provider_choice: ProviderChoice::Claude,
+            model: None,
+            provider_profile: None,
+            status_acp: true,
+        };
+        let (client, peer) = crate::transport::stream_pair().unwrap();
+        let (reader, writer) = client.into_split();
+        let (peer_reader, mut peer_writer) = peer.into_split();
+        let daemon = tokio::spawn(async move {
+            let mut peer_reader = BufReader::new(peer_reader);
+            let mut line = String::new();
+            peer_reader.read_line(&mut line).await.unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let Request::Message { id, .. } = request else {
+                panic!("expected a message request");
+            };
+            let event = ServerEvent::Error {
+                id,
+                message: "provider exploded".into(),
+                retry_after_secs: None,
+            };
+            let mut payload = serde_json::to_string(&event).unwrap();
+            payload.push('\n');
+            peer_writer.write_all(payload.as_bytes()).await.unwrap();
+        });
+        let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            runtime.run_prompt(json!(9), session.clone(), "hello".into(), Vec::new(), None),
+        )
+        .await
+        .expect("failing prompt should finish");
+        daemon.await.unwrap();
+        assert!(
+            result.is_ok(),
+            "non-cancel Error completes the RPC with an error response, not Err"
+        );
+        assert!(
+            session.active_prompt_id.lock().await.is_none(),
+            "failed prompt must clear active_prompt_id via cleanup"
+        );
+        drop(runtime);
+        let mut output = String::new();
+        sink_reader.read_to_string(&mut output).await.unwrap();
+        output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn acp_prompt_emits_failed_agent_status_on_prompt_error() {
+        let lines = run_failing_status_prompt().await;
+        let states: Vec<&str> = lines
+            .iter()
+            .filter(|line| line["params"]["update"]["sessionUpdate"] == "agent_status")
+            .map(|line| line["params"]["update"]["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["working", "failed"]);
+        assert!(
+            lines.iter().any(|line| line.get("error").is_some()),
+            "prompt error must still be reported as a JSON-RPC error"
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_failed_status_write_error_still_cleans_up_and_returns_prompt_error() {
+        let (sink_writer, sink_reader) = tokio::io::duplex(64 * 1024);
+        drop(sink_reader);
+        let sink: Box<dyn tokio::io::AsyncWrite + Send + Unpin> = Box::new(sink_writer);
+        let runtime = AcpRuntime {
+            stdout: Arc::new(Mutex::new(sink)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            profile: AcpProfile::Standard,
+            provider_choice: ProviderChoice::Claude,
+            model: None,
+            provider_profile: None,
+            status_acp: true,
+        };
+        let (client, peer) = crate::transport::stream_pair().unwrap();
+        let (reader, writer) = client.into_split();
+        let (peer_reader, mut peer_writer) = peer.into_split();
+        let daemon = tokio::spawn(async move {
+            let mut peer_reader = BufReader::new(peer_reader);
+            let mut line = String::new();
+            peer_reader.read_line(&mut line).await.unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let Request::Message { id, .. } = request else {
+                panic!("expected a message request");
+            };
+            let event = ServerEvent::Error {
+                id,
+                message: "provider exploded".into(),
+                retry_after_secs: None,
+            };
+            let mut payload = serde_json::to_string(&event).unwrap();
+            payload.push('\n');
+            peer_writer.write_all(payload.as_bytes()).await.unwrap();
+        });
+        let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            runtime.run_prompt(json!(9), session.clone(), "hello".into(), Vec::new(), None),
+        )
+        .await
+        .expect("prompt must not hang when the status sink is closed");
+        daemon.await.unwrap();
+        assert!(
+            session.active_prompt_id.lock().await.is_none(),
+            "a failed status write must not skip cleanup of active_prompt_id"
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_cancelled_prompt_emits_idle_and_cancelled_result() {
+        use tokio::io::AsyncReadExt as _;
+        let (sink_writer, mut sink_reader) = tokio::io::duplex(64 * 1024);
+        let sink: Box<dyn tokio::io::AsyncWrite + Send + Unpin> = Box::new(sink_writer);
+        let runtime = AcpRuntime {
+            stdout: Arc::new(Mutex::new(sink)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            profile: AcpProfile::Standard,
+            provider_choice: ProviderChoice::Claude,
+            model: None,
+            provider_profile: None,
+            status_acp: true,
+        };
+        let (client, peer) = crate::transport::stream_pair().unwrap();
+        let (reader, writer) = client.into_split();
+        let (peer_reader, mut peer_writer) = peer.into_split();
+        let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+        let daemon_session = session.clone();
+        let daemon = tokio::spawn(async move {
+            let mut peer_reader = BufReader::new(peer_reader);
+            let mut line = String::new();
+            peer_reader.read_line(&mut line).await.unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let Request::Message { id, .. } = request else {
+                panic!("expected a message request");
+            };
+            // Simulate a cancel landing before the daemon reports the aborted turn.
+            daemon_session
+                .cancel_requested
+                .store(true, Ordering::SeqCst);
+            let event = ServerEvent::Error {
+                id,
+                message: "interrupted by cancel".into(),
+                retry_after_secs: None,
+            };
+            let mut payload = serde_json::to_string(&event).unwrap();
+            payload.push('\n');
+            peer_writer.write_all(payload.as_bytes()).await.unwrap();
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            runtime.run_prompt(json!(11), session.clone(), "hello".into(), Vec::new(), None),
+        )
+        .await
+        .expect("cancelled prompt should finish")
+        .unwrap();
+        daemon.await.unwrap();
+        assert!(
+            session.active_prompt_id.lock().await.is_none(),
+            "cancelled prompt must clear active_prompt_id"
+        );
+        drop(runtime);
+        let mut output = String::new();
+        sink_reader.read_to_string(&mut output).await.unwrap();
+        let lines: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let states: Vec<&str> = lines
+            .iter()
+            .filter(|line| line["params"]["update"]["sessionUpdate"] == "agent_status")
+            .map(|line| line["params"]["update"]["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            states,
+            ["working", "idle"],
+            "cancel maps to idle, not failed"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line["result"]["stopReason"] == "cancelled"),
+            "cancelled prompt must complete with a cancelled stop reason"
+        );
     }
 }
 
