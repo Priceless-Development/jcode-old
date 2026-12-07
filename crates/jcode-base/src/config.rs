@@ -558,6 +558,88 @@ mod cloud_config_tests {
     }
 }
 
+/// Which channels report agent status (idle/working, session identity) out of process.
+///
+/// Note: the current OSC 7501 emitter (`jcode-tui` `emit_osc7501`) gates only on stdout being a TTY.
+/// It does not check `HERDR_ENV` yet, so `osc7501` is not yet limited to Herdr panes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusConfig {
+    /// Report through the Herdr CLI (`pane report-agent` / `pane release-agent`).
+    pub herdr_cli: bool,
+    /// Emit OSC 7501 status sequences. Intended to gate on `HERDR_ENV`; the emitter does not check it yet.
+    pub osc7501: bool,
+    /// Publish status over the Agent Client Protocol adapter.
+    pub acp: bool,
+    /// Shell command run with the status event as JSON on stdin. `None` disables it.
+    pub json_hook: Option<String>,
+    /// Ring the terminal bell on status transitions.
+    pub bell: bool,
+    /// Emit OSC 777 notifications on status transitions.
+    pub osc777: bool,
+}
+
+impl Default for StatusConfig {
+    fn default() -> Self {
+        Self {
+            herdr_cli: true,
+            osc7501: true,
+            acp: true,
+            json_hook: None,
+            bell: false,
+            osc777: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod status_config_tests {
+    use super::*;
+
+    #[test]
+    fn status_config_defaults() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(config.status.herdr_cli);
+        assert!(config.status.osc7501);
+        assert!(config.status.acp);
+        assert_eq!(config.status.json_hook, None);
+        assert!(!config.status.bell);
+        assert!(!config.status.osc777);
+    }
+
+    #[test]
+    fn status_config_partial_override() {
+        let config: Config = toml::from_str("[status]\nbell = true\nosc777 = true").unwrap();
+        assert!(config.status.bell);
+        assert!(config.status.osc777);
+        // Unset keys keep their defaults.
+        assert!(config.status.herdr_cli);
+        assert!(config.status.osc7501);
+        assert!(config.status.acp);
+        assert_eq!(config.status.json_hook, None);
+    }
+
+    #[test]
+    fn status_config_full_override() {
+        let toml = "[status]\nherdr_cli = false\nosc7501 = false\nacp = false\njson_hook = \"/usr/local/bin/jcode-status\"\nbell = true\nosc777 = true";
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(!config.status.herdr_cli);
+        assert!(!config.status.osc7501);
+        assert!(!config.status.acp);
+        assert_eq!(
+            config.status.json_hook.as_deref(),
+            Some("/usr/local/bin/jcode-status")
+        );
+        assert!(config.status.bell);
+        assert!(config.status.osc777);
+    }
+
+    #[test]
+    fn status_config_rejects_wrong_type() {
+        assert!(toml::from_str::<Config>("[status]\nbell = \"yes\"").is_err());
+    }
+}
+
 /// Main configuration struct
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -593,6 +675,8 @@ pub struct Config {
 
     /// Agent Client Protocol adapter configuration
     pub acp: AcpConfig,
+    /// Agent status reporting channels (`[status]`)
+    pub status: StatusConfig,
 
     /// Auth trust / consent configuration
     pub auth: AuthConfig,

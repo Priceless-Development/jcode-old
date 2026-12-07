@@ -18,6 +18,13 @@ Jcode already:
 - exports `JCODE_HOOK_SESSION_ID`, `JCODE_HOOK_CWD`, event fields, and a JSON `JCODE_HOOK_PAYLOAD`;
 - resumes a native session with `jcode --resume <session-id>`.
 
+### OSC 7501 status sequences
+
+- Herdr 0.9.5 does not recognise OSC 7501. The 0.9.5 binary has no 7501 literal. This comes from inspecting the binary and is unconfirmed by a live test.
+- Newer herdr-core and herdr-app builds advertise OSC 7501.
+- The Herdr CLI sink (`pane report-agent` / `pane release-agent`) is the 0.9.5 path for agent status.
+- The OSC 7501 emitter (`emit_osc7501` in `crates/jcode-tui/src/tui/app/terminal_title.rs`) gates only on stdout being a TTY. It does not yet check `HERDR_ENV`. Its on/off switch is not yet read from `[status].osc7501`. The 0.9.5 status path is the CLI sink, not this sequence.
+
 ## Recommended first Herdr integration
 
 The initial upstream Herdr integration should provide **native session identity plus screen-manifest state**, matching Herdr's Claude Code and Codex model. Jcode's current hooks reliably identify session and turn boundaries, but do not yet provide a complete authoritative `blocked` lifecycle. Reporting only `working` and `idle` as lifecycle authority would suppress Herdr's screen fallback and make approval/question detection worse.
