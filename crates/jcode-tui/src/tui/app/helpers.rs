@@ -443,7 +443,13 @@ pub(crate) fn stop_capturing_clipboard_for_tests() {
 /// client to the client-side terminal emulator).
 #[cfg_attr(test, allow(dead_code))]
 fn is_remote_ssh_session() -> bool {
-    match jcode_env::var("JCODE_CLIPBOARD").ok().as_deref() {
+    remote_session_from_env(|key| jcode_env::var(key).ok())
+}
+
+/// Pure core of [`is_remote_ssh_session`]: decides from an env lookup so the
+/// routing table can be tested without mutating the process environment.
+fn remote_session_from_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    match get("JCODE_CLIPBOARD").as_deref() {
         Some("osc52") => return true,
         Some("native") => return false,
         _ => {}
@@ -453,11 +459,11 @@ fn is_remote_ssh_session() -> bool {
     // user's. Treat it like SSH: emit OSC 52 first (the local clipboard is
     // still filled afterwards). Newer herdr-core panes export HC_TERMINAL_*
     // instead of HERDR_ENV.
-    jcode_env::var("SSH_CONNECTION").is_ok()
-        || jcode_env::var("SSH_TTY").is_ok()
-        || jcode_env::var("HERDR_ENV").is_ok()
-        || jcode_env::var("HC_TERMINAL_ID").is_ok()
-        || jcode_env::var("HC_TERMINAL_SOCKET").is_ok()
+    get("SSH_CONNECTION").is_some()
+        || get("SSH_TTY").is_some()
+        || get("HERDR_ENV").is_some()
+        || get("HC_TERMINAL_ID").is_some()
+        || get("HC_TERMINAL_SOCKET").is_some()
 }
 
 /// Runs the session-appropriate copy chain and reports its outcome.
@@ -496,6 +502,57 @@ fn run_copy_chain(
         return true;
     }
     osc52()
+}
+
+#[cfg(test)]
+mod remote_session_tests {
+    use super::remote_session_from_env;
+
+    /// Each case gives the env as (key, value) pairs and the expected result.
+    /// Lookups go through a closure, so the real process env is never touched.
+    #[test]
+    fn remote_session_from_env_routing_table() {
+        let cases: &[(&str, &[(&str, &str)], bool)] = &[
+            ("no vars", &[], false),
+            (
+                "SSH_CONNECTION alone",
+                &[("SSH_CONNECTION", "1.2.3.4 22 5.6.7.8 22")],
+                true,
+            ),
+            ("SSH_TTY alone", &[("SSH_TTY", "/dev/pts/3")], true),
+            ("HERDR_ENV alone", &[("HERDR_ENV", "1")], true),
+            ("HC_TERMINAL_ID alone", &[("HC_TERMINAL_ID", "abc")], true),
+            (
+                "HC_TERMINAL_SOCKET alone",
+                &[("HC_TERMINAL_SOCKET", "/tmp/hc.sock")],
+                true,
+            ),
+            (
+                "JCODE_CLIPBOARD=osc52, no other vars",
+                &[("JCODE_CLIPBOARD", "osc52")],
+                true,
+            ),
+            (
+                "JCODE_CLIPBOARD=native overrides SSH_TTY",
+                &[("JCODE_CLIPBOARD", "native"), ("SSH_TTY", "/dev/pts/3")],
+                false,
+            ),
+            (
+                "JCODE_CLIPBOARD=other, no other vars",
+                &[("JCODE_CLIPBOARD", "other")],
+                false,
+            ),
+        ];
+
+        for (name, env, expected) in cases {
+            let lookup = |key: &str| {
+                env.iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            };
+            assert_eq!(remote_session_from_env(lookup), *expected, "case: {name}");
+        }
+    }
 }
 
 #[cfg(test)]
