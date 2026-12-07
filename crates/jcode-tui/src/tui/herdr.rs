@@ -157,7 +157,11 @@ pub fn sync(state: AgentState, session_id: Option<&str>) {
 /// Release the pane because the user is quitting jcode. Blocks for at most
 /// [`COMMAND_TIMEOUT`]. Do not call this when jcode is about to exec itself
 /// (reload/update) since the same agent keeps running in the pane.
+/// Does nothing when `[status] herdr_cli = false`, matching `sync`.
 pub fn release() {
+    if !crate::config::config().status.herdr_cli {
+        return;
+    }
     let Some(reporter) = reporter() else {
         return;
     };

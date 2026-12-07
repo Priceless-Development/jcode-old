@@ -529,8 +529,13 @@ mod sink_tests {
     #[cfg(unix)]
     fn herdr_cli_run_child(case: &str, test_path: &str, config_toml: Option<&str>) -> Vec<String> {
         use std::os::unix::fs::PermissionsExt;
-        let root =
-            std::env::temp_dir().join(format!("jcode-tt-herdr-cli-{case}-{}", std::process::id()));
+        // Key by test path too: tests that share a `case` run in parallel in
+        // one process and would otherwise wipe each other's root mid-run.
+        let root = std::env::temp_dir().join(format!(
+            "jcode-tt-herdr-cli-{case}-{}-{}",
+            test_path.replace("::", "-"),
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
         let bin_dir = root.join("bin");
@@ -645,12 +650,9 @@ mod sink_tests {
         );
     }
 
-    /// Known gap, not fixed in this lane: quit-time `herdr::release()` is not gated
-    /// by `herdr_cli` (callers in src/cli/tui_launch.rs:276,303). Ignored so the suite
-    /// stays green. Run with `--ignored` to see the failure until the gate lands.
+    /// Quit-time `herdr::release()` must honor `herdr_cli`, like `sync`.
     #[cfg(unix)]
     #[test]
-    #[ignore = "known gap: release() ignores herdr_cli; see src/cli/tui_launch.rs"]
     fn herdr_cli_false_probe_release_on_quit() {
         if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("release") {
             crate::tui::herdr::release();
