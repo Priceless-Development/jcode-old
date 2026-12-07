@@ -23,7 +23,18 @@ Jcode already:
 - Herdr 0.9.5 does not recognise OSC 7501. The 0.9.5 binary has no 7501 literal. This comes from inspecting the binary and is unconfirmed by a live test.
 - Newer herdr-core and herdr-app builds advertise OSC 7501.
 - The Herdr CLI sink (`pane report-agent` / `pane release-agent`) is the 0.9.5 path for agent status.
-- The OSC 7501 emitter (`emit_osc7501` in `crates/jcode-tui/src/tui/app/terminal_title.rs`) gates only on stdout being a TTY. It does not yet check `HERDR_ENV`. Its on/off switch is not yet read from `[status].osc7501`. The 0.9.5 status path is the CLI sink, not this sequence.
+- The OSC 7501 sequence (`ESC ]7501;state=<state>:app=jcode ESC \`) is written by `write_transition` in `crates/jcode-tui/src/tui/app/terminal_title.rs`. It is written only when stdout is a TTY, `HERDR_ENV=1` (`herdr_env_from_lookup`), and `[status] osc7501` is true. `sink_policy` combines the env and config checks. The 0.9.5 status path is the CLI sink, not this sequence.
+
+### `[status]` sinks
+
+Transitions run through `emit_status_transition` in `terminal_title.rs`. Terminal writes (OSC 7501, BEL, OSC 777) pass the TTY gate first. The JSON hook runs before that gate.
+
+- `herdr_cli` (default `true`): Herdr CLI report (`pane report-agent` / `pane release-agent`). Guarded by `herdr_cli_enabled` in `terminal_title.rs`.
+- `osc7501` (default `true`): OSC 7501 status sequence. Written only inside a Herdr pane (`HERDR_ENV=1`).
+- `json_hook` (default unset): shell command. Receives one JSON status event per line on stdin. Implemented in `crates/jcode-app-core/src/server/status_sinks.rs`. Runs independent of the TTY gate.
+- `bell` (default `false`): BEL on idle and blocked transitions, never on working.
+- `osc777` (default `false`): OSC 777 notification on idle and blocked transitions, never on working.
+- `acp` (default `true`): Agent Client Protocol status. No reader for this key was found in the status sink code, so it does not gate any sink above.
 
 ## Recommended first Herdr integration
 
