@@ -194,6 +194,7 @@ fn cache_warning_does_not_leak_anthropic_expiry_into_openai_route() {
         cache_generation: app.kv_cache.cache_generation,
         input_tokens: 42_000,
         completed_at: Instant::now() - Duration::from_secs(3700),
+        started_at: None,
         utc_day: 0,
         cache_ttl_secs: Some(3600),
         provider: "anthropic".into(),
@@ -223,6 +224,7 @@ fn cache_miss_requires_explicit_read_telemetry_even_with_writes() {
         cache_generation: app.kv_cache.cache_generation,
         input_tokens: 42_000,
         completed_at: Instant::now(),
+        started_at: None,
         utc_day: 0,
         cache_ttl_secs: Some(1800),
         provider: "openai-api".into(),
@@ -257,4 +259,218 @@ fn cache_miss_requires_explicit_read_telemetry_even_with_writes() {
     app.streaming.streaming_cache_read_tokens = Some(0);
     assert!(record_reported_test_cache_usage(&mut app));
     assert_eq!(app.kv_cache.kv_cache_miss_samples.len(), 1);
+}
+
+#[test]
+fn kv_cache_idle_secs_needs_valid_baseline_and_no_ttl() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.runtime_mode = AppRuntimeMode::RemoteClient;
+    app.remote_session_id = Some("cache_idle".to_string());
+    app.remote_provider_name = Some("omni".to_string());
+    app.remote_provider_model = Some("gpt-5.6".to_string());
+    assert_eq!(<App as TuiState>::cache_idle_secs(&app), None);
+    app.display_messages.push(DisplayMessage::user("first"));
+    app.begin_kv_cache_request(&[Message::user("first")], &[], "system", "");
+    app.streaming.streaming_input_tokens = 42_000;
+    app.streaming.streaming_cache_read_tokens = Some(0);
+    assert!(record_reported_test_cache_usage(&mut app));
+    // No configured TTL for this route: no countdown, but idle is still shown.
+    assert!(app.kv_cache.kv_cache_baseline.as_ref().unwrap().cache_ttl_secs.is_none());
+    assert!(<App as TuiState>::cache_ttl_status(&app).is_none());
+    app.kv_cache.kv_cache_baseline.as_mut().unwrap().completed_at =
+        Instant::now() - Duration::from_secs(12 * 60);
+    let idle = <App as TuiState>::cache_idle_secs(&app).unwrap();
+    assert!((12 * 60..12 * 60 + 5).contains(&idle), "{idle}");
+    assert_eq!(
+        app.info_widget_data().cache_hit_info.map(|c| c.idle_secs.is_some()),
+        Some(true)
+    );
+    // Hidden while a request is in flight.
+    app.is_processing = true;
+    assert_eq!(<App as TuiState>::cache_idle_secs(&app), None);
+    app.is_processing = false;
+    // Hidden after a provider/model change or a generation bump.
+    app.remote_provider_model = Some("other-model".to_string());
+    assert_eq!(<App as TuiState>::cache_idle_secs(&app), None);
+    app.remote_provider_model = Some("gpt-5.6".to_string());
+    assert!(<App as TuiState>::cache_idle_secs(&app).is_some());
+    app.kv_cache.cache_generation += 1;
+    assert_eq!(<App as TuiState>::cache_idle_secs(&app), None);
+}
+
+/// Points `JCODE_HOME` at a temp config with a configured omni Claude TTL and
+/// restores the previous config on drop.
+struct ConfiguredOmniTtl {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev_home: Option<std::ffi::OsString>,
+    _dir: tempfile::TempDir,
+}
+
+impl ConfiguredOmniTtl {
+    fn new() -> Self {
+        let lock = crate::storage::lock_test_env();
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[providers.omni]\ncache_ttl_secs = { \"claude-*\" = 3600 }\n",
+        )
+        .expect("write config");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        crate::config::invalidate_config_cache();
+        Self {
+            _lock: lock,
+            prev_home,
+            _dir: dir,
+        }
+    }
+}
+
+impl Drop for ConfiguredOmniTtl {
+    fn drop(&mut self) {
+        match &self.prev_home {
+            Some(prev) => crate::env::set_var("JCODE_HOME", prev),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+        crate::config::invalidate_config_cache();
+    }
+}
+
+fn configured_omni_claude_app() -> App {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.runtime_mode = AppRuntimeMode::RemoteClient;
+    app.remote_session_id = Some("cache_configured_ttl".to_string());
+    app.remote_provider_name = Some("omni".to_string());
+    app.remote_provider_model = Some("claude-opus-5.5".to_string());
+    app.display_messages.push(DisplayMessage::user("first"));
+    app
+}
+
+#[test]
+fn configured_omni_claude_ttl_reaches_request_baseline_and_log_source() {
+    let _config = ConfiguredOmniTtl::new();
+    let mut app = configured_omni_claude_app();
+    assert_eq!(
+        crate::tui::cache_ttl_for_provider_model("omni", Some("claude-opus-5.5")),
+        Some(3600)
+    );
+    assert!(!crate::provider::cache_ttl_is_estimate("omni"));
+
+    app.begin_kv_cache_request(&[Message::user("first")], &[], "system", "");
+    assert_eq!(
+        app.kv_cache.pending_kv_cache_request.as_ref().unwrap().cache_ttl_secs,
+        Some(3600)
+    );
+    app.streaming.streaming_input_tokens = 42_000;
+    app.streaming.streaming_cache_read_tokens = Some(0);
+    assert!(record_reported_test_cache_usage(&mut app));
+    assert_eq!(
+        app.kv_cache.kv_cache_baseline.as_ref().unwrap().cache_ttl_secs,
+        Some(3600)
+    );
+
+    // `KV_CACHE_USAGE` logs `ttl_secs` from the request's baseline.
+    app.begin_kv_cache_request(
+        &[Message::user("first"), Message::user("second")],
+        &[],
+        "system",
+        "",
+    );
+    let request = app.kv_cache.pending_kv_cache_request.as_ref().unwrap();
+    assert_eq!(
+        request.baseline.as_ref().and_then(|b| b.cache_ttl_secs),
+        Some(3600)
+    );
+    let timer = <App as TuiState>::cache_ttl_status(&app).unwrap();
+    assert_eq!(timer.ttl_secs, 3600);
+    assert!(!timer.is_estimate);
+}
+
+#[test]
+fn configured_omni_claude_idle_beyond_ttl_classifies_expired() {
+    let _config = ConfiguredOmniTtl::new();
+    let mut app = configured_omni_claude_app();
+    app.begin_kv_cache_request(&[Message::user("first")], &[], "system", "");
+    app.streaming.streaming_input_tokens = 42_000;
+    app.streaming.streaming_cache_read_tokens = Some(0);
+    assert!(record_reported_test_cache_usage(&mut app));
+    let baseline = app.kv_cache.kv_cache_baseline.as_mut().unwrap();
+    baseline.started_at = None;
+    baseline.completed_at = Instant::now() - Duration::from_secs(3661);
+    let baseline = baseline.clone();
+    assert!(<App as TuiState>::cache_ttl_status(&app).unwrap().is_cold);
+
+    app.begin_kv_cache_request(
+        &[Message::user("first"), Message::user("second")],
+        &[],
+        "system",
+        "",
+    );
+    let request = app.kv_cache.pending_kv_cache_request.clone().unwrap();
+    assert_eq!(
+        app.classify_kv_cache_miss_reason(&request, &baseline, 0, 0),
+        KvCacheMissReason::Expired
+    );
+}
+
+#[test]
+fn long_stream_expiry_and_countdown_anchor_on_request_start() {
+    let _config = ConfiguredOmniTtl::new();
+    let mut app = configured_omni_claude_app();
+    app.begin_kv_cache_request(&[Message::user("first")], &[], "system", "");
+    let started = app
+        .kv_cache
+        .pending_kv_cache_request
+        .as_ref()
+        .and_then(|request| request.started_at)
+        .expect("request start recorded");
+    app.streaming.streaming_input_tokens = 42_000;
+    app.streaming.streaming_cache_read_tokens = Some(0);
+    assert!(record_reported_test_cache_usage(&mut app));
+    // The baseline keeps the request-start time of the call that wrote it.
+    assert_eq!(
+        app.kv_cache.kv_cache_baseline.as_ref().unwrap().started_at,
+        Some(started)
+    );
+
+    // Started 55m ago and streamed for 5m: completion was 50m ago.
+    let now = Instant::now();
+    {
+        let baseline = app.kv_cache.kv_cache_baseline.as_mut().unwrap();
+        baseline.started_at = Some(now - Duration::from_secs(3300));
+        baseline.completed_at = now - Duration::from_secs(3000);
+    }
+    let timer = <App as TuiState>::cache_ttl_status(&app).unwrap();
+    assert!(
+        timer.remaining_secs <= 300,
+        "countdown must not restart at completion: {}",
+        timer.remaining_secs
+    );
+    assert!(!timer.is_cold);
+    // Idle display still counts from completion (50m, not 55m).
+    let idle = <App as TuiState>::cache_idle_secs(&app).unwrap();
+    assert!((3000..3010).contains(&idle), "idle={idle}");
+
+    // Started 63m ago, completed 58m ago: expired by start, fresh by completion.
+    let now = Instant::now();
+    {
+        let baseline = app.kv_cache.kv_cache_baseline.as_mut().unwrap();
+        baseline.started_at = Some(now - Duration::from_secs(3780));
+        baseline.completed_at = now - Duration::from_secs(3480);
+    }
+    let baseline = app.kv_cache.kv_cache_baseline.clone().unwrap();
+    assert!(<App as TuiState>::cache_ttl_status(&app).unwrap().is_cold);
+    app.begin_kv_cache_request(
+        &[Message::user("first"), Message::user("second")],
+        &[],
+        "system",
+        "",
+    );
+    let request = app.kv_cache.pending_kv_cache_request.clone().unwrap();
+    assert_eq!(
+        app.classify_kv_cache_miss_reason(&request, &baseline, 0, 0),
+        KvCacheMissReason::Expired
+    );
 }

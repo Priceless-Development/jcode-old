@@ -199,6 +199,7 @@ const FULL_FRAME_REDRAW_REASONS: &[&str] = &[
     "swarm_spinner",
     "session_picker_spinner",
     "session_picker_preview",
+    "cache_idle_minute",
 ];
 
 fn record_full_frame_redraw_reason(reason: &'static str) {
@@ -329,6 +330,27 @@ pub(crate) const REDRAW_SWARM_SPINNER: Duration =
 /// fixed glyphs and need no animation frames.
 fn todo_completion_age_redraw_active(state: &dyn TuiState) -> bool {
     state.client_focused() && ui::todo_completion_flash::age_update_due(state.now_millis())
+}
+
+/// Deep idle repaints nothing on its 5s ticks, but the cache widget's
+/// `idle Nm` label changes once a minute. `cache_idle_minute_remaining` times
+/// the tick to land just after the boundary, so a frame is due only in the
+/// first seconds of a minute. Stateless on purpose: this predicate is also
+/// polled by debug commands, which must not consume the repaint.
+const CACHE_IDLE_MINUTE_WINDOW_SECS: u64 = 3;
+
+fn cache_idle_minute_redraw_due(state: &dyn TuiState) -> bool {
+    state
+        .cache_idle_secs()
+        .is_some_and(|secs| secs >= 60 && secs % 60 < CACHE_IDLE_MINUTE_WINDOW_SECS)
+}
+
+/// Time until the idle-minute label next changes, when that is sooner than the
+/// deep-idle tick.
+fn cache_idle_minute_remaining(state: &dyn TuiState) -> Option<Duration> {
+    let secs = state.cache_idle_secs()?;
+    let rem = Duration::from_secs(60 - secs % 60);
+    (rem < REDRAW_DEEP_IDLE).then_some(rem.max(REDRAW_IDLE))
 }
 
 fn swarm_spinner_redraw_active(state: &dyn TuiState) -> bool {
@@ -535,6 +557,9 @@ fn redraw_interval_focused_policy(
         {
             return rem.max(REDRAW_IDLE);
         }
+        if let Some(rem) = cache_idle_minute_remaining(state) {
+            return rem;
+        }
         return REDRAW_DEEP_IDLE;
     }
 
@@ -702,6 +727,10 @@ fn periodic_redraw_required_inner(state: &dyn TuiState, include_idle_animation: 
         && !session_picker_spinner_redraw_active(state)
         && !todo_completion_age_redraw_active(state)
     {
+        if cache_idle_minute_redraw_due(state) {
+            record_full_frame_redraw_reason("cache_idle_minute");
+            return true;
+        }
         return false;
     }
 
@@ -812,6 +841,7 @@ mod tests {
             "swarm_spinner",
             "session_picker_spinner",
             "session_picker_preview",
+            "cache_idle_minute",
         ] {
             assert!(
                 FULL_FRAME_REDRAW_REASONS.contains(&reason),

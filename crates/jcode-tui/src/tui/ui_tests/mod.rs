@@ -161,6 +161,7 @@ struct TestState {
     inline_images_visible: bool,
     image_expand_level: Option<crate::tui::ImageExpandLevel>,
     cache_ttl_status: Option<crate::tui::CacheTtlInfo>,
+    cache_idle_secs: Option<u64>,
     openai_reset_hint: Option<&'static str>,
     status_notice: Option<String>,
     time_since_user_interaction: Option<Duration>,
@@ -524,6 +525,10 @@ impl crate::tui::TuiState for TestState {
     fn onboarding_preview_mode(&self) -> bool {
         self.onboarding_preview
     }
+    fn cache_idle_secs(&self) -> Option<u64> {
+        self.cache_idle_secs
+    }
+
     fn cache_ttl_status(&self) -> Option<crate::tui::CacheTtlInfo> {
         self.cache_ttl_status.clone()
     }

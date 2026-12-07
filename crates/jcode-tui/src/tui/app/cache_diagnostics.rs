@@ -23,8 +23,15 @@ impl App {
                 .checked_duration_since(b.completed_at)
                 .map(|age| age.as_secs())
         });
+        // TTL state follows the expiry anchor (baseline request start), the same
+        // clock the Expired verdict uses, so a long stream cannot contradict it.
+        let ttl_idle_secs = baseline.zip(request.started_at).and_then(|(b, started)| {
+            started
+                .checked_duration_since(b.expiry_anchor())
+                .map(|age| age.as_secs())
+        });
         let request_elapsed_ms = request.started_at.map(|start| start.elapsed().as_millis());
-        let ttl_state = match (baseline.and_then(|b| b.cache_ttl_secs), idle_secs) {
+        let ttl_state = match (baseline.and_then(|b| b.cache_ttl_secs), ttl_idle_secs) {
             (Some(ttl), Some(idle)) if idle >= ttl => "elapsed_at_request_start",
             (Some(_), Some(_)) => "within_at_request_start",
             (Some(_), None) => "request_start_unknown",

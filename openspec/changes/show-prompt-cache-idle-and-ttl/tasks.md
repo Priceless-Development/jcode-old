@@ -1,21 +1,21 @@
 ## 1. Configured TTL (`jcode-config-types`, `jcode-base`)
 
-- [ ] 1.1 Red tests in `crates/jcode-base/src/provider/` for the prefix match, longest match, no match, invalid entries, and built-in providers unaffected. Test config lookup without mutating global config shared by parallel tests.
-- [ ] 1.2 Add `cache_ttl_secs: BTreeMap<String, u64>` (serde default, skip if empty) to `NamedProviderConfig`. Resolve in `cache_ttl_for_provider_model` after the built-in arms via `config().providers.get(provider)`. Built-in names keep priority. `cache_ttl_is_estimate` stays false for configured hits. No signature change.
-- [ ] 1.3 `cargo test -p jcode-base provider` and `cargo test -p jcode-config-types`.
+- [x] 1.1 Red tests in `crates/jcode-base/src/provider/` for the prefix match, longest match, no match, invalid entries, and built-in providers unaffected. Test config lookup without mutating global config shared by parallel tests.
+- [x] 1.2 Add `cache_ttl_secs: BTreeMap<String, u64>` (serde default, skip if empty) to `NamedProviderConfig`. Resolve in `cache_ttl_for_provider_model` after the built-in arms via `config().providers.get(provider)`. Built-in names keep priority. `cache_ttl_is_estimate` stays false for configured hits. No signature change.
+- [x] 1.3 `cargo test -p jcode-base provider` and `cargo test -p jcode-config-types`.
 
 ## 2. Idle indicator (`jcode-tui`)
 
-- [ ] 2.1 Red render and state tests in `info_widget_tests.rs` and `app/tests/`: `idle 12m` present on a valid baseline without a TTL, absent when processing or when the baseline is invalid, dropped at narrow width with the rates text unchanged.
-- [ ] 2.2 Add `idle_secs: Option<u64>` to `CacheHitInfo`. Fill it in `tui_state.rs` from `kv_cache_baseline.completed_at` under the `cache_ttl_status()` identity checks without the `cache_ttl_secs?` gate, `None` while processing. Render ` · idle {format_compact_age}` in `render_kv_cache_rates_line` when it fits. Preserve cached-telemetry widget visibility.
-- [ ] 2.3 Redraw test in `redraw_schedule` tests: deep idle with a valid baseline yields a redraw on a changed idle-minute label, not on each 5-second tick. Preserve existing countdown repaint.
-- [ ] 2.4 Run `cargo test -p jcode-tui info_widget`, `cargo test -p jcode-tui redraw_schedule`, and `cargo test -p jcode-tui kv_cache` as separate test filters.
+- [x] 2.1 Red render and state tests in `info_widget_tests.rs` and `app/tests/`: `idle 12m` present on a valid baseline without a TTL, absent when processing or when the baseline is invalid, dropped at narrow width with the rates text unchanged.
+- [x] 2.2 Add `idle_secs: Option<u64>` to `CacheHitInfo`. Fill it in `tui_state.rs` from `kv_cache_baseline.completed_at` under the `cache_ttl_status()` identity checks without the `cache_ttl_secs?` gate, `None` while processing. Render ` · idle {format_compact_age}` in `render_kv_cache_rates_line` when it fits. Preserve cached-telemetry widget visibility.
+- [x] 2.3 Redraw test in `redraw_schedule` tests: deep idle with a valid baseline yields a redraw on a changed idle-minute label, not on each 5-second tick. Preserve existing countdown repaint.
+- [x] 2.4 Run `cargo test -p jcode-tui info_widget`, `cargo test -p jcode-tui redraw_schedule`, and `cargo test -p jcode-tui kv_cache` as separate test filters.
 
 ## 3. Integration
 
-- [ ] 3.1 Integration test: `KV_CACHE_USAGE` for `omni` + `claude-*` with the configured TTL logs `ttl_secs=Some(3600)`, and idle beyond the TTL classifies as `expired` (`kv_cache_monitor` path). Cover a 5-minute stream: use the request-start time for the configured expiry baseline while retaining response-completion time for idle display. Check current baseline/replay consumers before changing timestamp semantics.
-- [ ] 3.2 `cargo fmt --check` and clippy on the touched crates. Run the full `cargo test` for the touched crates. The pre-existing `session_cache_affinity_tests` timeout is unrelated and must be noted, not fixed here.
-- [ ] 3.3 `openspec validate show-prompt-cache-idle-and-ttl --strict`.
+- [x] 3.1 Integration test: `KV_CACHE_USAGE` for `omni` + `claude-*` with the configured TTL logs `ttl_secs=Some(3600)`, and idle beyond the TTL classifies as `expired` (`kv_cache_monitor` path). Cover a 5-minute stream: use the request-start time for the configured expiry baseline while retaining response-completion time for idle display. Check current baseline/replay consumers before changing timestamp semantics.
+- [x] 3.2 `cargo fmt --check` and clippy on the touched crates. Run the full `cargo test` for the touched crates. The pre-existing `session_cache_affinity_tests` timeout is unrelated and must be noted, not fixed here.
+- [x] 3.3 `openspec validate show-prompt-cache-idle-and-ttl --strict`.
 
 ## 4. Runtime acceptance
 

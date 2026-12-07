@@ -64,7 +64,12 @@ impl App {
             .as_ref()
             .and_then(|baseline| baseline.cache_ttl_secs);
         let ttl_remaining_secs = ttl_secs
-            .zip(baseline_age_secs)
+            .zip(
+                request
+                    .baseline
+                    .as_ref()
+                    .map(|baseline| baseline.expiry_anchor().elapsed().as_secs()),
+            )
             .map(|(ttl, age)| ttl.saturating_sub(age));
         let current_signature = request.signature.as_ref();
         let baseline_signature = request

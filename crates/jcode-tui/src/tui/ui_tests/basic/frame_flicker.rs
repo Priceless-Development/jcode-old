@@ -67,6 +67,38 @@ fn test_redraw_interval_uses_low_frequency_during_remote_startup_phase() {
 }
 
 #[test]
+fn test_redraw_schedule_kv_cache_idle_minute_once_per_minute_at_deep_idle() {
+    let deep_idle = crate::tui::REDRAW_DEEP_IDLE_AFTER + Duration::from_secs(1);
+    let state = |idle: Option<u64>| TestState {
+        display_messages: vec![DisplayMessage::system("seed".to_string())],
+        time_since_activity: Some(deep_idle),
+        cache_idle_secs: idle,
+        ..Default::default()
+    };
+    // No baseline, or still under a minute: deep idle stays quiet.
+    assert!(!crate::tui::periodic_redraw_required(&state(None)));
+    assert!(!crate::tui::periodic_redraw_required(&state(Some(30))));
+    // Mid-minute 5s ticks do not repaint.
+    for secs in [65, 70, 100, 119] {
+        assert!(
+            !crate::tui::periodic_redraw_required(&state(Some(secs))),
+            "{secs}s must not repaint on a plain deep-idle tick"
+        );
+    }
+    // A changed minute label repaints.
+    assert!(crate::tui::periodic_redraw_required(&state(Some(120))));
+    // The tick is pulled forward to land on the boundary, never faster than idle.
+    let near = crate::tui::redraw_interval(&state(Some(118)));
+    assert!(near < crate::tui::REDRAW_DEEP_IDLE, "{near:?}");
+    assert!(near >= crate::tui::REDRAW_IDLE);
+    // Far from a boundary the ordinary deep-idle cadence is kept.
+    assert_eq!(
+        crate::tui::redraw_interval(&state(Some(100))),
+        crate::tui::REDRAW_DEEP_IDLE
+    );
+}
+
+#[test]
 fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
     // Regression: the notification line renders a `🧊 cache cold` warning once
     // the prompt cache TTL expires, but the cache only goes cold long after the

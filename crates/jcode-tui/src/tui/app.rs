@@ -254,6 +254,10 @@ struct KvCacheBaseline {
     /// is only the uncached remainder of that one request.
     input_tokens: u64,
     completed_at: Instant,
+    /// When the baseline request started. Providers measure retention from
+    /// request start, so TTL expiry anchors here (falling back to
+    /// `completed_at`); `completed_at` still drives the idle display.
+    started_at: Option<Instant>,
     /// UTC day the baseline request was sent. Anthropic drops conversation
     /// caches at 00:00 UTC, so a straddling miss is attributed, not alarmed.
     utc_day: i64,
@@ -265,6 +269,15 @@ struct KvCacheBaseline {
     /// OAuth account that served the request (caches are per account).
     account: Option<String>,
     signature: Option<KvCacheRequestSignature>,
+}
+
+impl KvCacheBaseline {
+    /// Instant the cache lifetime is measured from: request start when known
+    /// (a long stream must not extend expiry), else response completion.
+    fn expiry_anchor(&self) -> Instant {
+        self.started_at
+            .map_or(self.completed_at, |start| start.min(self.completed_at))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2165,7 +2178,7 @@ impl App {
             let Some(ttl_secs) = baseline.cache_ttl_secs else {
                 return false;
             };
-            if baseline.completed_at.elapsed().as_secs() < ttl_secs {
+            if baseline.expiry_anchor().elapsed().as_secs() < ttl_secs {
                 return false;
             }
         }
@@ -2204,7 +2217,7 @@ impl App {
         let Some(ttl_secs) = baseline.cache_ttl_secs else {
             return false;
         };
-        let age_secs = baseline.completed_at.elapsed().as_secs();
+        let age_secs = baseline.expiry_anchor().elapsed().as_secs();
         if age_secs < ttl_secs {
             return false;
         }
@@ -2301,6 +2314,7 @@ impl App {
                 cache_generation: request.cache_generation,
                 input_tokens: self.streaming.streaming_input_tokens,
                 completed_at: Instant::now(),
+                started_at: request.started_at,
                 utc_day: request.utc_day,
                 cache_ttl_secs: request.cache_ttl_secs,
                 provider: request.provider,
@@ -2349,6 +2363,7 @@ impl App {
             cache_generation: request.cache_generation,
             input_tokens: reusable_tokens,
             completed_at: Instant::now(),
+            started_at: request.started_at,
             utc_day: request.utc_day,
             cache_ttl_secs: request.cache_ttl_secs,
             provider: request.provider,
@@ -2568,9 +2583,18 @@ impl App {
                 new_account: request.account.as_deref(),
                 old_upstream: baseline.and_then(|b| b.upstream_provider.as_deref()),
                 new_upstream: request.upstream_provider.as_deref(),
+                // Expiry is judged from the baseline's expiry anchor (request
+                // start), so the Expired message must report the same gap or it
+                // could print an idle shorter than the TTL it claims to exceed.
                 idle_secs: request
                     .started_at
-                    .and_then(|start| start.checked_duration_since(baseline_completed_at))
+                    .and_then(|start| {
+                        let from = match (reason, baseline) {
+                            (KvCacheMissReason::Expired, Some(b)) => b.expiry_anchor(),
+                            _ => baseline_completed_at,
+                        };
+                        start.checked_duration_since(from)
+                    })
                     .map(|idle| idle.as_secs()),
                 ttl_secs: baseline.and_then(|b| b.cache_ttl_secs),
                 ttl_is_estimate,
@@ -2617,7 +2641,7 @@ impl App {
             && !crate::provider::cache_ttl_is_estimate(&baseline.provider)
             && request
                 .started_at
-                .and_then(|start| start.checked_duration_since(baseline.completed_at))
+                .and_then(|start| start.checked_duration_since(baseline.expiry_anchor()))
                 .is_some_and(|age| age >= Duration::from_secs(ttl_secs))
         {
             return KvCacheMissReason::Expired;

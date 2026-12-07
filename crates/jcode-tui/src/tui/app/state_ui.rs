@@ -1010,7 +1010,53 @@ fn push_cache_signature(
     }
 }
 
-fn push_cache_baseline(lines: &mut Vec<String>, label: &str, baseline: Option<&KvCacheBaseline>) {
+/// True when the baseline's TTL came from a `[providers.<name>] cache_ttl_secs`
+/// entry: a named profile (not a built-in provider, which takes priority) with
+/// an entry matching the baseline model and equal to the recorded TTL.
+fn baseline_ttl_is_user_configured(baseline: &KvCacheBaseline) -> bool {
+    let Some(ttl) = baseline.cache_ttl_secs else {
+        return false;
+    };
+    let provider = baseline.provider.trim();
+    if jcode_provider_core::AuthRoute::parse(provider).is_some()
+        || matches!(
+            provider.to_ascii_lowercase().as_str(),
+            "anthropic"
+                | "claude"
+                | "openrouter"
+                | "jcode subscription"
+                | "gemini"
+                | "copilot"
+                | "cursor"
+                | "antigravity"
+        )
+    {
+        return false;
+    }
+    let config = crate::config::config();
+    let Some(profile) = config
+        .providers
+        .get(provider)
+        .or_else(|| config.providers.get(&provider.to_ascii_lowercase()))
+    else {
+        return false;
+    };
+    let model = baseline.model.trim().to_ascii_lowercase();
+    profile.cache_ttl_secs.iter().any(|(pattern, &secs)| {
+        let pattern = pattern.trim().to_ascii_lowercase();
+        secs == ttl
+            && match pattern.strip_suffix('*') {
+                Some(prefix) => model.starts_with(prefix),
+                None => model == pattern,
+            }
+    })
+}
+
+pub(super) fn push_cache_baseline(
+    lines: &mut Vec<String>,
+    label: &str,
+    baseline: Option<&KvCacheBaseline>,
+) {
     if let Some(baseline) = baseline {
         lines.push(format!(
             "- {}.input_tokens: {}",
@@ -1025,8 +1071,14 @@ fn push_cache_baseline(lines: &mut Vec<String>, label: &str, baseline: Option<&K
         lines.push(format!("- {}.provider: {}", label, baseline.provider));
         lines.push(format!("- {}.model: {}", label, baseline.model));
         lines.push(format!(
-            "- {}.cache_ttl_secs: {:?}",
-            label, baseline.cache_ttl_secs
+            "- {}.cache_ttl_secs: {:?}{}",
+            label,
+            baseline.cache_ttl_secs,
+            if baseline_ttl_is_user_configured(baseline) {
+                " (user-configured, not provider-verified)"
+            } else {
+                ""
+            }
         ));
         lines.push(format!(
             "- {}.cache_ttl_is_estimate: {}",

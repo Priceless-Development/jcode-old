@@ -28,6 +28,53 @@ fn kv_cache_diagnostics_expiry_uses_observed_start_not_completion() {
     );
 }
 
+#[test]
+fn kv_cache_diagnostics_ttl_state_and_expired_detail_share_expiry_anchor() {
+    // A long stream: baseline started 300s before it completed. Completion-based
+    // idle (30s) is within the 60s TTL, but the expiry anchor says it elapsed.
+    let (app, mut request) = cache_diagnostic_fixture();
+    let baseline = request.baseline.as_mut().unwrap();
+    baseline.started_at = Some(baseline.completed_at - Duration::from_secs(300));
+    let fields = app.kv_cache_diagnostic_fields(&request, 52_000);
+    assert!(fields.contains("ttl_state=elapsed_at_request_start"), "{fields}");
+    let baseline = request.baseline.as_ref().unwrap();
+    let detail = App::kv_cache_miss_detail(
+        &request,
+        KvCacheMissReason::Expired,
+        50_000,
+        20_000,
+        baseline.completed_at,
+    );
+    // Anchor-to-start gap is 330s; completion-to-start (30s) would contradict
+    // the 60s TTL it claims to exceed.
+    assert!(
+        detail.contains(&crate::kv_cache_monitor::format_duration_secs(330)),
+        "{detail}"
+    );
+}
+
+#[test]
+fn kv_cache_baseline_labels_user_configured_ttl_only_for_matching_profile() {
+    let _config = ConfiguredOmniTtl::new();
+    let (_app, request) = cache_diagnostic_fixture();
+    let mut baseline = request.baseline.clone().unwrap();
+    baseline.provider = "omni".into();
+    baseline.model = "claude-opus-5.5".into();
+    baseline.cache_ttl_secs = Some(3600);
+    let render = |b: &KvCacheBaseline| {
+        let mut lines = Vec::new();
+        super::state_ui::push_cache_baseline(&mut lines, "baseline", Some(b));
+        lines.join("\n")
+    };
+    assert!(render(&baseline).contains("user-configured, not provider-verified"));
+    // Non-matching model, built-in provider: unchanged output.
+    baseline.model = "gpt-5".into();
+    assert!(!render(&baseline).contains("user-configured"));
+    baseline.provider = "anthropic".into();
+    baseline.model = "claude-opus-5.5".into();
+    assert!(!render(&baseline).contains("user-configured"));
+}
+
 fn cache_diagnostic_fixture() -> (App, PendingKvCacheRequest) {
     let mut app = create_test_app();
     let messages = vec![Message::user("cache diagnostic fixture")];
@@ -38,6 +85,7 @@ fn cache_diagnostic_fixture() -> (App, PendingKvCacheRequest) {
         cache_generation: 0,
         input_tokens: 50_000,
         completed_at: started - Duration::from_secs(30),
+        started_at: None,
         utc_day: 0,
         cache_ttl_secs: Some(60),
         provider: "openai-oauth".into(),

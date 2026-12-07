@@ -105,6 +105,7 @@ fn kv_cache_widget_shows_session_hit_ratio() {
                 missed_tokens: 69_000,
                 reason: "provider switch".to_string(),
             }],
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -131,6 +132,64 @@ fn kv_cache_widget_shows_session_hit_ratio() {
     assert!(text.contains("20>"));
     assert!(text.contains("69k miss"));
     assert!(text.contains("provider switch"));
+}
+
+fn idle_cache(idle_secs: Option<u64>) -> CacheHitInfo {
+    CacheHitInfo {
+        prompt_tokens: Some(100_000),
+        read_tokens: 40_000,
+        last_prompt_tokens: Some(100_000),
+        last_read_tokens: Some(94_000),
+        idle_secs,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn kv_cache_rates_line_shows_idle_minutes_and_drops_when_narrow() {
+    let wide = lines_text_concat(&[super::render_kv_cache_rates_line(
+        &idle_cache(Some(12 * 60 + 30)),
+        60,
+    )]);
+    assert!(wide.contains("last 94%"), "{wide}");
+    assert!(wide.contains("idle 12m"), "{wide}");
+
+    let base = lines_text_concat(&[super::render_kv_cache_rates_line(&idle_cache(None), 60)]);
+    assert!(!base.contains("idle"), "{base}");
+    let rates_width = unicode_width::UnicodeWidthStr::width(base.as_str());
+
+    // Exactly the rates width: idle segment dropped, rates unchanged.
+    let narrow = lines_text_concat(&[super::render_kv_cache_rates_line(
+        &idle_cache(Some(12 * 60)),
+        rates_width,
+    )]);
+    assert_eq!(narrow, base);
+    // One cell short of the full row still drops it whole, never half of it.
+    let just_short = lines_text_concat(&[super::render_kv_cache_rates_line(
+        &idle_cache(Some(12 * 60)),
+        rates_width + unicode_width::UnicodeWidthStr::width(" · idle 12m") - 1,
+    )]);
+    assert_eq!(just_short, base);
+    // Sub-minute idle shows nothing.
+    let fresh = lines_text_concat(&[super::render_kv_cache_rates_line(&idle_cache(Some(20)), 60)]);
+    assert_eq!(fresh, base);
+}
+
+#[test]
+fn kv_cache_widget_idle_follows_width_and_state() {
+    let data = |idle| InfoWidgetData {
+        cache_hit_info: Some(idle_cache(idle)),
+        ..Default::default()
+    };
+    let shown = render_kv_cache_widget(&data(Some(7200)), Rect::new(0, 0, 50, 5));
+    assert!(lines_text_concat(&shown.all_lines()).contains("idle 2h"));
+    let hidden = render_kv_cache_widget(&data(None), Rect::new(0, 0, 50, 5));
+    assert!(!lines_text_concat(&hidden.all_lines()).contains("idle"));
+    assert_eq!(hidden.lines.len(), 1);
+    // Still one logical row at narrow widths.
+    let narrow = render_kv_cache_widget(&data(Some(7200)), Rect::new(0, 0, 20, 5));
+    assert_eq!(narrow.lines.len(), 1);
+    assert!(!lines_text_concat(&narrow.all_lines()).contains("idle"));
 }
 
 #[test]
@@ -1754,6 +1813,7 @@ fn widget_gallery() {
                     reason: "system prompt changed".into(),
                 },
             ],
+            ..Default::default()
         }),
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),

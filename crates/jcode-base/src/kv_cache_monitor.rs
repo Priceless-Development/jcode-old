@@ -506,6 +506,9 @@ struct Baseline {
     signature: RequestSignature,
     reusable_cache_tokens: u64,
     completed_at: Instant,
+    /// When the baseline request started. Retention is measured from request
+    /// start, so a long stream must not extend the expiry window.
+    started_at: Instant,
     /// UTC day on which the baseline request was sent (its cache was written).
     utc_day: i64,
 }
@@ -595,6 +598,7 @@ impl KvCacheMonitor {
                 signature: pending.signature,
                 reusable_cache_tokens,
                 completed_at: Instant::now(),
+                started_at: pending.started_at,
                 utc_day: pending.utc_day,
             });
         }
@@ -692,7 +696,7 @@ fn reason(baseline: &Baseline, pending: &Pending, read: u64) -> Option<MissReaso
     }
     if let Some(ttl) = old.cache_ttl_secs
         && !old.ttl_is_estimate
-        && baseline.completed_at.elapsed() >= Duration::from_secs(ttl)
+        && baseline.started_at.min(baseline.completed_at).elapsed() >= Duration::from_secs(ttl)
     {
         return Some(MissReason::Expired);
     }
@@ -757,6 +761,23 @@ mod tests {
             None,
             "no baseline yet"
         );
+    }
+
+    #[test]
+    fn long_stream_expiry_counts_from_request_start() {
+        let mut monitor = KvCacheMonitor::new();
+        monitor.begin_request(route(), sig(&[10, 11]));
+        assert_eq!(monitor.finish_request(50_000, Some(0)), None);
+        // TTL is 300s: request started 330s ago, finished 30s ago.
+        let now = Instant::now();
+        let baseline = monitor.baseline.as_mut().unwrap();
+        baseline.started_at = now - Duration::from_secs(330);
+        baseline.completed_at = now - Duration::from_secs(30);
+        monitor.begin_request(route(), sig(&[10, 11, 12]));
+        let miss = monitor
+            .finish_request(50_100, Some(0))
+            .expect("expired by request start");
+        assert_eq!(miss.reason, MissReason::Expired);
     }
 
     #[test]

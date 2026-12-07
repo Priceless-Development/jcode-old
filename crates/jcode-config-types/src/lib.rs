@@ -551,6 +551,11 @@ pub struct NamedProviderConfig {
     /// provider/model capability settings continue to work.
     #[serde(default, alias = "disable-reasoning-heuristics")]
     pub disable_reasoning_heuristics: bool,
+    /// Prompt-cache lifetime in seconds per model id. A key is an exact model
+    /// id or ends in a single `*` (prefix match); the longest match wins.
+    /// Example: `cache_ttl_secs = { "claude-*" = 3600 }`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cache_ttl_secs: std::collections::BTreeMap<String, u64>,
 }
 
 impl Default for NamedProviderConfig {
@@ -574,6 +579,7 @@ impl Default for NamedProviderConfig {
             extra_body: None,
             supports_reasoning_effort: None,
             disable_reasoning_heuristics: false,
+            cache_ttl_secs: std::collections::BTreeMap::new(),
         }
     }
 }

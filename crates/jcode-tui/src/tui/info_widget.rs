@@ -446,6 +446,10 @@ pub struct CacheHitInfo {
     pub last_optimal_input_tokens: Option<u64>,
     /// Recent attributed misses with estimated cacheable tokens not read.
     pub miss_attributions: Vec<CacheMissAttribution>,
+    /// Seconds since the last completed request established a valid cache
+    /// baseline. `None` while a request is in flight or when the baseline does
+    /// not match the current session/provider/model. Never implies expiry.
+    pub idle_secs: Option<u64>,
 }
 
 /// Effective prompt size to use as the denominator for cache-hit ratios.
@@ -1851,9 +1855,9 @@ fn render_compaction_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
 
 #[path = "info_widget_cache.rs"]
 mod cache_render;
-#[cfg(test)]
-use cache_render::render_kv_cache_summary_line;
 use cache_render::render_kv_cache_widget;
+#[cfg(test)]
+use cache_render::{render_kv_cache_rates_line, render_kv_cache_summary_line};
 
 /// Render ambient mode status widget
 fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {

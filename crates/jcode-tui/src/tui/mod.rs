@@ -1272,6 +1272,11 @@ pub trait TuiState {
     fn suggestion_prompts(&self) -> Vec<(String, String)>;
     /// Cache TTL status - shows whether the prompt cache is warm/cold based on idle time
     fn cache_ttl_status(&self) -> Option<CacheTtlInfo>;
+    /// Seconds since the valid prompt-cache baseline completed, regardless of
+    /// whether a TTL is known. `None` while processing or without a baseline.
+    fn cache_idle_secs(&self) -> Option<u64> {
+        None
+    }
     /// Keep a reset offer visible briefly without rearming on usage refresh.
     fn reset_hint_visible(&self, _key: &str) -> bool {
         true

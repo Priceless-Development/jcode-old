@@ -1,5 +1,6 @@
 //! Prompt-cache widget rendering and token labels.
 use super::*;
+use crate::tui::format_compact_age;
 
 pub(super) fn render_kv_cache_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
     let Some(cache) = data.cache_hit_info.as_ref() else {
@@ -7,8 +8,11 @@ pub(super) fn render_kv_cache_widget(data: &InfoWidgetData, inner: Rect) -> Fram
     };
     // Top border: the headline yield. Body: the per-rate breakdown, then the
     // misses themselves. Bottom border: the miss total and overflow.
-    let mut framed =
-        Framed::body(vec![render_kv_cache_rates_line(cache)]).title(render_kv_cache_title(cache));
+    let mut framed = Framed::body(vec![render_kv_cache_rates_line(
+        cache,
+        inner.width as usize,
+    )])
+    .title(render_kv_cache_title(cache));
 
     if cache.miss_attributions.is_empty() {
         return framed.footer_right(Span::styled(
@@ -105,7 +109,10 @@ pub(super) fn render_kv_cache_title(cache: &CacheHitInfo) -> Line<'static> {
 }
 
 /// Body row: `last 94% · session 39%`.
-pub(super) fn render_kv_cache_rates_line(cache: &CacheHitInfo) -> Line<'static> {
+///
+/// A trailing ` · idle 12m` is appended only when the whole segment fits in
+/// `max_width` cells, so it is dropped before the rates are ever truncated.
+pub(super) fn render_kv_cache_rates_line(cache: &CacheHitInfo, max_width: usize) -> Line<'static> {
     let Some((lifetime_pct, _, last_pct, color)) = kv_cache_pcts(cache) else {
         return Line::default();
     };
@@ -129,6 +136,19 @@ pub(super) fn render_kv_cache_rates_line(cache: &CacheHitInfo) -> Line<'static> 
         format!("{}%", lifetime_pct),
         Style::default().fg(color).bold(),
     ));
+    // Whole minutes only (`idle 12m`): the label then changes once a minute,
+    // which is all the deep-idle redraw schedule has to repaint.
+    if let Some(idle) = cache.idle_secs.filter(|secs| *secs >= 60) {
+        let text = format!("idle {}", format_compact_age(idle / 60 * 60));
+        let used: usize = spans
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        if used + 3 + UnicodeWidthStr::width(text.as_str()) <= max_width {
+            spans.push(Span::styled(" · ", Style::default().fg(rgb(80, 80, 90))));
+            spans.push(Span::styled(text, Style::default().fg(rgb(140, 140, 150))));
+        }
+    }
     Line::from(spans)
 }
 

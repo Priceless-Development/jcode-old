@@ -1690,6 +1690,7 @@ impl crate::tui::TuiState for App {
                     reason: sample.reason.label().to_string(),
                 })
                 .collect(),
+            idle_secs: crate::tui::TuiState::cache_idle_secs(self),
         });
 
         // Get active mermaid diagrams - only for margin mode (pinned mode uses dedicated pane)
@@ -2236,17 +2237,18 @@ impl crate::tui::TuiState for App {
         App::suggestion_prompts(self)
     }
 
-    fn cache_ttl_status(&self) -> Option<crate::tui::CacheTtlInfo> {
-        let baseline = self.kv_cache.kv_cache_baseline.as_ref()?;
-        if baseline.session_id != self.kv_cache_session_id()
-            || baseline.cache_generation != self.kv_cache.cache_generation
-            || baseline.provider != self.kv_cache_provider_name()
-            || baseline.model != self.kv_cache_provider_model()
-        {
+    fn cache_idle_secs(&self) -> Option<u64> {
+        if crate::tui::TuiState::is_processing(self) {
             return None;
         }
+        self.valid_kv_cache_baseline()
+            .map(|baseline| baseline.completed_at.elapsed().as_secs())
+    }
+
+    fn cache_ttl_status(&self) -> Option<crate::tui::CacheTtlInfo> {
+        let baseline = self.valid_kv_cache_baseline()?;
         let ttl_secs = baseline.cache_ttl_secs?;
-        let elapsed = baseline.completed_at.elapsed().as_secs();
+        let elapsed = baseline.expiry_anchor().elapsed().as_secs();
         let remaining = ttl_secs.saturating_sub(elapsed);
         Some(crate::tui::CacheTtlInfo {
             remaining_secs: remaining,
@@ -2267,6 +2269,16 @@ pub(crate) enum SwarmPanelView {
 }
 
 impl App {
+    /// The baseline, only when it belongs to the current session, cache
+    /// generation, provider and model.
+    fn valid_kv_cache_baseline(&self) -> Option<&KvCacheBaseline> {
+        let baseline = self.kv_cache.kv_cache_baseline.as_ref()?;
+        (baseline.session_id == self.kv_cache_session_id()
+            && baseline.cache_generation == self.kv_cache.cache_generation
+            && baseline.provider == self.kv_cache_provider_name()
+            && baseline.model == self.kv_cache_provider_model())
+        .then_some(baseline)
+    }
     /// Cycle chat → full live swarm page → chat.
     pub(crate) fn cycle_swarm_panel_view(&mut self) -> SwarmPanelView {
         if !self.inline_swarm_gallery_active() {
