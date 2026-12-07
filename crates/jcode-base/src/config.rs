@@ -560,14 +560,13 @@ mod cloud_config_tests {
 
 /// Which channels report agent status (idle/working, session identity) out of process.
 ///
-/// Note: the current OSC 7501 emitter (`jcode-tui` `emit_osc7501`) gates only on stdout being a TTY.
-/// It does not check `HERDR_ENV` yet, so `osc7501` is not yet limited to Herdr panes.
+/// OSC 7501 is written only when `HERDR_ENV=1` and stdout is a TTY, so it never reaches non-Herdr terminals.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusConfig {
     /// Report through the Herdr CLI (`pane report-agent` / `pane release-agent`).
     pub herdr_cli: bool,
-    /// Emit OSC 7501 status sequences. Intended to gate on `HERDR_ENV`; the emitter does not check it yet.
+    /// Emit OSC 7501 status sequences. Only inside a Herdr pane (`HERDR_ENV=1`).
     pub osc7501: bool,
     /// Publish status over the Agent Client Protocol adapter.
     pub acp: bool,

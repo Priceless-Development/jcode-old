@@ -128,7 +128,7 @@ fn write_transition(out: &mut impl Write, policy: SinkPolicy, state: SinkState) 
 
 /// Emits one transition to the terminal when the state changes. Bytes reach stdout only
 /// when stdout is a TTY.
-fn emit_status_transition(state: SinkState) {
+fn emit_status_transition(state: SinkState, session_id: Option<&str>) {
     static LAST: Mutex<Option<SinkState>> = Mutex::new(None);
     {
         let Ok(mut last) = LAST.lock() else { return };
@@ -137,14 +137,33 @@ fn emit_status_transition(state: SinkState) {
         }
         *last = Some(state);
     }
+    let config = crate::config::config();
     let herdr_env = herdr_env_from_lookup(|key| jcode_env::var(key).ok());
-    let policy = sink_policy(herdr_env, &crate::config::config().status);
+    let policy = sink_policy(herdr_env, &config.status);
+    // Generic JSON hook: fires once per change, independent of the TTY gate below.
+    if let Some(session) = session_id {
+        jcode_app_core::server::emit_status_state(&config.status, to_sink_kind(state), session);
+    }
     let mut out = io::stdout();
     if !out.is_terminal() {
         return;
     }
     let _ = write_transition(&mut out, policy, state);
     let _ = out.flush();
+}
+
+/// Whether the Herdr CLI report runs. Off by `[status] herdr_cli = false`.
+fn herdr_cli_enabled(status: &StatusConfig) -> bool {
+    status.herdr_cli
+}
+
+fn to_sink_kind(state: SinkState) -> jcode_app_core::server::StatusSinkState {
+    use jcode_app_core::server::StatusSinkState as K;
+    match state {
+        SinkState::Working => K::Working,
+        SinkState::Idle => K::Idle,
+        SinkState::Blocked => K::Blocked,
+    }
 }
 
 impl App {
@@ -161,12 +180,18 @@ impl App {
         } else {
             crate::tui::herdr::AgentState::Idle
         };
-        crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
-        emit_status_transition(if processing {
-            SinkState::Working
-        } else {
-            SinkState::Idle
-        });
+        let status = &crate::config::config().status;
+        if herdr_cli_enabled(status) {
+            crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
+        }
+        emit_status_transition(
+            if processing {
+                SinkState::Working
+            } else {
+                SinkState::Idle
+            },
+            self.active_client_session_id(),
+        );
     }
 
     pub(super) fn set_terminal_title_base(&self, session_id: &str, base: String) {
@@ -353,6 +378,24 @@ mod sink_tests {
             bell: true,
             osc777: true,
         }
+    }
+
+    #[test]
+    fn herdr_cli_guard_respects_config() {
+        assert!(herdr_cli_enabled(&StatusConfig::default()));
+        let off = StatusConfig {
+            herdr_cli: false,
+            ..StatusConfig::default()
+        };
+        assert!(!herdr_cli_enabled(&off));
+    }
+
+    #[test]
+    fn sink_kind_maps_every_transition() {
+        use jcode_app_core::server::StatusSinkState as K;
+        assert_eq!(to_sink_kind(SinkState::Working), K::Working);
+        assert_eq!(to_sink_kind(SinkState::Idle), K::Idle);
+        assert_eq!(to_sink_kind(SinkState::Blocked), K::Blocked);
     }
 
     #[test]
