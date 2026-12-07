@@ -472,4 +472,198 @@ mod sink_tests {
         let out = bytes(on, SinkState::Blocked);
         assert_eq!(out, b"\x1b]777;notify;jcode;agent blocked\x1b\\".to_vec());
     }
+
+    /// Env var that marks a child process run for one herdr CLI case.
+    #[cfg(unix)]
+    const HERDR_CLI_CHILD: &str = "JCODE_TT_HERDR_CLI_CHILD";
+    /// Env var holding the path the child's `herdr` stub appends argv lines to.
+    #[cfg(unix)]
+    const HERDR_CLI_LOG: &str = "JCODE_TT_HERDR_CLI_LOG";
+
+    /// Child body. Drives the public `sync_herdr_agent_state()` on a remote client
+    /// through working then idle. Then it sends a marker straight to `herdr::sync`,
+    /// a positive control the worker must flush. Any app-driven herdr call is
+    /// therefore logged before the marker, and a silent guard leaves only the marker.
+    #[cfg(unix)]
+    fn herdr_cli_child_body(case: &str) {
+        let log = std::path::PathBuf::from(jcode_env::var_os(HERDR_CLI_LOG).expect("log path"));
+        let logged_lines = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let wait_for = |count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if logged_lines() >= count {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        let herdr_cli_on = case == "on";
+
+        let mut app = super::super::tests::create_test_app();
+        app.runtime_mode = super::super::AppRuntimeMode::RemoteClient;
+        app.suppress_terminal_title_updates = false;
+        let mut expected = 0;
+        for processing in [true, false] {
+            app.is_processing = processing;
+            app.sync_herdr_agent_state();
+            if herdr_cli_on {
+                expected += 1;
+                assert!(wait_for(expected), "app transition not sent");
+            } else {
+                // Give the worker time to flush anything the guard let through.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None);
+        assert!(wait_for(expected + 1), "control marker not sent");
+    }
+
+    /// Runs one case in a child process: fresh `JCODE_HOME` with optional
+    /// `config.toml`, and a `herdr` stub first on `PATH`. Returns the stub's log lines.
+    #[cfg(unix)]
+    fn herdr_cli_run_child(case: &str, test_path: &str, config_toml: Option<&str>) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("jcode-tt-herdr-cli-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        if let Some(toml) = config_toml {
+            std::fs::write(home.join("config.toml"), toml).unwrap();
+        }
+        let log = root.join("calls.log");
+        let quoted_log = log.display().to_string().replace('\'', r"'\''");
+        let bin = bin_dir.join("herdr");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(std::iter::once(bin_dir.clone()).chain(
+            std::env::split_paths(&jcode_env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args(["--exact", test_path, "--include-ignored", "--nocapture"])
+            .env(HERDR_CLI_CHILD, case)
+            .env(HERDR_CLI_LOG, &log)
+            .env("JCODE_HOME", &home)
+            .env("HERDR_ENV", "1")
+            .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
+            .env("HERDR_BIN_PATH", "herdr")
+            .env("HERDR_PANE_ID", "pane-test-cli")
+            .env("PATH", path)
+            .status()
+            .expect("spawn child test process");
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(status.success(), "child {case} run failed: {status:?}");
+        calls
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn herdr_cli_false_skips_herdr_cli_on_transitions() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("off") {
+            herdr_cli_child_body("off");
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "off",
+            "tui::app::terminal_title::sink_tests::herdr_cli_false_skips_herdr_cli_on_transitions",
+            Some("[status]\nherdr_cli = false\n"),
+        );
+        assert_eq!(
+            calls.len(),
+            1,
+            "herdr_cli = false must not call the herdr CLI on transitions; only the control marker is expected: {calls:?}"
+        );
+        assert!(
+            calls[0].contains("--state working"),
+            "control marker: {calls:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn herdr_cli_default_calls_herdr_cli_on_transitions() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("on") {
+            herdr_cli_child_body("on");
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "on",
+            "tui::app::terminal_title::sink_tests::herdr_cli_default_calls_herdr_cli_on_transitions",
+            None,
+        );
+        assert_eq!(
+            calls.len(),
+            3,
+            "default herdr_cli must call the herdr CLI for working, idle, and the marker: {calls:?}"
+        );
+        assert!(
+            calls[0].contains("--state working"),
+            "transition 1: {calls:?}"
+        );
+        assert!(calls[1].contains("--state idle"), "transition 2: {calls:?}");
+    }
+
+    /// Positive control for the release probe: with the default config the same
+    /// child path must reach the herdr stub, so the ignored probe's empty-log
+    /// assertion cannot pass vacuously.
+    #[cfg(unix)]
+    #[test]
+    fn herdr_cli_default_release_reaches_stub() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("release") {
+            crate::tui::herdr::release();
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "release",
+            "tui::app::terminal_title::sink_tests::herdr_cli_default_release_reaches_stub",
+            None,
+        );
+        assert_eq!(
+            calls.len(),
+            1,
+            "default config must reach the herdr stub on release: {calls:?}"
+        );
+    }
+
+    /// Known gap, not fixed in this lane: quit-time `herdr::release()` is not gated
+    /// by `herdr_cli` (callers in src/cli/tui_launch.rs:276,303). Ignored so the suite
+    /// stays green. Run with `--ignored` to see the failure until the gate lands.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "known gap: release() ignores herdr_cli; see src/cli/tui_launch.rs"]
+    fn herdr_cli_false_probe_release_on_quit() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("release") {
+            crate::tui::herdr::release();
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "release",
+            "tui::app::terminal_title::sink_tests::herdr_cli_false_probe_release_on_quit",
+            Some("[status]\nherdr_cli = false\n"),
+        );
+        assert!(
+            calls.is_empty(),
+            "release() ran the herdr CLI with herdr_cli = false: {calls:?}"
+        );
+    }
 }
