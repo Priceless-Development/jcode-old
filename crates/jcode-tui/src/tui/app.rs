@@ -1461,6 +1461,9 @@ pub struct App {
     pub is_replay: bool,
     // Suppress terminal title updates for off-screen/silent replay instances.
     suppress_terminal_title_updates: bool,
+    /// True from a server `permission_wait` until its `permission_resolved`.
+    /// The Herdr tick reports `blocked` while set.
+    pub(crate) permission_waiting: bool,
     /// Override for elapsed time during headless video replay.
     pub replay_elapsed_override: Option<Duration>,
     /// Sim-time at which processing started (video replay only)

@@ -46,6 +46,27 @@ mod group_transfer;
 mod headless;
 pub use group_transfer::{GroupTransferBundle, GroupTransferSelection, GroupTransferSession};
 pub use status_sinks::{SinkState as StatusSinkState, emit_state as emit_status_state};
+
+/// Project a permission wait (`waiting == true`) or resolution onto the live
+/// status projection and the JSON status sink. Called from the safety hook at
+/// startup. Sinks swallow their own failures, so this never fails.
+pub fn permission_status_event(session_id: &str, request_id: &str, waiting: bool) {
+    let event = if waiting {
+        crate::protocol::ServerEvent::PermissionWait {
+            request_id: request_id.to_string(),
+            session_id: session_id.to_string(),
+        }
+    } else {
+        crate::protocol::ServerEvent::PermissionResolved {
+            request_id: request_id.to_string(),
+            session_id: session_id.to_string(),
+        }
+    };
+    live_status::observe(session_id, &event);
+    if let Some(state) = status_sinks::state_for_permission_event(&event) {
+        emit_status_state(&crate::config::config().status, state, session_id);
+    }
+}
 pub use swarm_persistence::{PersistedSwarmMember, PersistedSwarmState, PersistedVersionedPlan};
 mod idle_hibernation;
 mod jade_relay;

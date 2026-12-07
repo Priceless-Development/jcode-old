@@ -664,6 +664,26 @@ pub(super) async fn handle_client(
                             let _ = client_event_tx.send(event);
                         }
                     }
+                    Ok(BusEvent::PermissionStatus {
+                        session_id,
+                        request_id,
+                        waiting,
+                    }) => {
+                        if session_id == client_session_id {
+                            let event = if waiting {
+                                ServerEvent::PermissionWait {
+                                    request_id,
+                                    session_id,
+                                }
+                            } else {
+                                ServerEvent::PermissionResolved {
+                                    request_id,
+                                    session_id,
+                                }
+                            };
+                            let _ = client_event_tx.send(event);
+                        }
+                    }
                     Ok(BusEvent::BatchProgress(progress)) => {
                         if progress.session_id == client_session_id {
                             let _ = client_event_tx.send(ServerEvent::BatchProgress { progress });

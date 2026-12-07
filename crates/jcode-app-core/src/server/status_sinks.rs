@@ -34,6 +34,17 @@ impl SinkState {
     }
 }
 
+/// Map a permission wait or resolution to the sink state it drives. Other
+/// events have no sink state and return `None`.
+pub fn state_for_permission_event(event: &crate::protocol::ServerEvent) -> Option<SinkState> {
+    use crate::protocol::ServerEvent;
+    match event {
+        ServerEvent::PermissionWait { .. } => Some(SinkState::Blocked),
+        ServerEvent::PermissionResolved { .. } => Some(SinkState::Working),
+        _ => None,
+    }
+}
+
 /// Emit one state change to every enabled sink. Returns immediately.
 pub fn emit_state(config: &StatusConfig, state: SinkState, session_id: &str) {
     let Some(cmd) = config.json_hook.clone() else {
@@ -240,6 +251,34 @@ mod status_event {
         }
     }
 
+    /// A permission wait must reach sinks as `blocked`, and its resolution as
+    /// `working`. Other server events produce no sink state.
+    #[test]
+    fn blocked_permission_wait_maps_to_blocked_sink_state() {
+        use crate::protocol::ServerEvent;
+        let wait = ServerEvent::PermissionWait {
+            request_id: "req-1".into(),
+            session_id: "sess-p".into(),
+        };
+        let resolved = ServerEvent::PermissionResolved {
+            request_id: "req-1".into(),
+            session_id: "sess-p".into(),
+        };
+        assert_eq!(
+            state_for_permission_event(&wait),
+            Some(SinkState::Blocked)
+        );
+        assert_eq!(
+            state_for_permission_event(&resolved),
+            Some(SinkState::Working)
+        );
+        assert_eq!(
+            state_for_permission_event(&ServerEvent::Interrupted),
+            None
+        );
+        assert!(state_line(SinkState::Blocked, "sess-p", 9).contains("\"blocked\""));
+    }
+
     /// A hook that sleeps past `HOOK_TIMEOUT` must be killed and reported as an
     /// error, not left running. The 2s bound makes this a real wait.
     #[test]
@@ -359,5 +398,50 @@ mod status_event {
 
         // No hook configured is a no-op.
         emit_state(&StatusConfig::default(), SinkState::Working, "sess-f");
+    }
+
+    /// A permission wait and its resolution, mapped through
+    /// `state_for_permission_event` as the server does, must write exactly two
+    /// JSON lines to the hook: `blocked`, then `working`. This is the server's
+    /// half of requirement 4.4 (one line per change).
+    #[test]
+    fn blocked_permission_wait_writes_two_json_lines() {
+        use crate::protocol::ServerEvent;
+        let dir = temp_dir("permission-lines");
+        let out = dir.join("permission.jsonl");
+        let _ = std::fs::remove_file(&out);
+        let config = StatusConfig {
+            json_hook: Some(format!("cat >> '{}'", out.display())),
+            ..StatusConfig::default()
+        };
+        let wait = ServerEvent::PermissionWait {
+            request_id: "req-json".into(),
+            session_id: "sess-json".into(),
+        };
+        let resolved = ServerEvent::PermissionResolved {
+            request_id: "req-json".into(),
+            session_id: "sess-json".into(),
+        };
+        for event in [&wait, &resolved] {
+            let state = state_for_permission_event(event).expect("permission event maps");
+            emit_state(&config, state, "sess-json");
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if std::fs::read_to_string(&out).is_ok_and(|t| t.lines().count() >= 2) {
+                break;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        let text = std::fs::read_to_string(&out).expect("hook wrote file");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "one line per change: {text:?}");
+        let first: serde_json::Value = serde_json::from_str(lines[0]).expect("valid json");
+        let second: serde_json::Value = serde_json::from_str(lines[1]).expect("valid json");
+        assert_eq!(first["state"], "blocked");
+        assert_eq!(second["state"], "working");
+        assert_eq!(first["session"], "sess-json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

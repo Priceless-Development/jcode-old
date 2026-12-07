@@ -126,22 +126,36 @@ fn write_transition(out: &mut impl Write, policy: SinkPolicy, state: SinkState) 
     Ok(())
 }
 
+/// Whether the server, not the TUI, writes this JSON transition. The server owns
+/// `blocked`, and the `working` that ends a wait, so each wait gives one line each.
+fn permission_owned_by_server(state: SinkState, previous: Option<SinkState>) -> bool {
+    state == SinkState::Blocked
+        || (state == SinkState::Working && previous == Some(SinkState::Blocked))
+}
+
 /// Emits one transition to the terminal when the state changes. Bytes reach stdout only
 /// when stdout is a TTY.
 fn emit_status_transition(state: SinkState, session_id: Option<&str>) {
     static LAST: Mutex<Option<SinkState>> = Mutex::new(None);
-    {
+    let previous = {
         let Ok(mut last) = LAST.lock() else { return };
         if *last == Some(state) {
             return;
         }
+        let previous = *last;
         *last = Some(state);
-    }
+        previous
+    };
     let config = crate::config::config();
     let herdr_env = herdr_env_from_lookup(|key| jcode_env::var(key).ok());
     let policy = sink_policy(herdr_env, &config.status);
     // Generic JSON hook: fires once per change, independent of the TTY gate below.
-    if let Some(session) = session_id {
+    // The server writes `blocked` and the `working` that ends a wait, so the TUI
+    // skips both: a `blocked` it sees, and the `working` right after one.
+    let server_owned = permission_owned_by_server(state, previous);
+    if let Some(session) = session_id
+        && !server_owned
+    {
         jcode_app_core::server::emit_status_state(&config.status, to_sink_kind(state), session);
     }
     let mut out = io::stdout();
@@ -175,7 +189,9 @@ impl App {
             return;
         }
         let processing = self.is_processing();
-        let herdr_state = if processing {
+        let herdr_state = if self.permission_waiting {
+            crate::tui::herdr::AgentState::Blocked
+        } else if processing {
             crate::tui::herdr::AgentState::Working
         } else {
             crate::tui::herdr::AgentState::Idle
@@ -185,7 +201,9 @@ impl App {
             crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
         }
         emit_status_transition(
-            if processing {
+            if self.permission_waiting {
+                SinkState::Blocked
+            } else if processing {
                 SinkState::Working
             } else {
                 SinkState::Idle
@@ -256,6 +274,28 @@ impl App {
 mod tests {
     use super::*;
     use crate::message::ToolCall;
+
+    mod status_event {
+        use super::super::*;
+
+        /// The JSON sink gets one line per permission transition. The server owns
+        /// `blocked` and the `working` that ends a wait; the TUI owns ordinary
+        /// `working` and `idle`. Without the helper all four states would be
+        /// written by the TUI, duplicating the server's lines.
+        #[test]
+        fn blocked_json_ownership_splits_server_and_tui_writes() {
+            assert!(permission_owned_by_server(SinkState::Blocked, None));
+            assert!(permission_owned_by_server(
+                SinkState::Working,
+                Some(SinkState::Blocked)
+            ));
+            assert!(!permission_owned_by_server(
+                SinkState::Working,
+                Some(SinkState::Idle)
+            ));
+            assert!(!permission_owned_by_server(SinkState::Idle, None));
+        }
+    }
 
     #[test]
     fn terminal_title_counts_follow_append_remove_and_history_replace() {
@@ -601,6 +641,164 @@ mod sink_tests {
         assert!(
             calls[0].contains("--state working"),
             "control marker: {calls:?}"
+        );
+    }
+
+    /// Child body for the `blocked` gate. Sets `permission_waiting` and drives
+    /// `sync_herdr_agent_state()`, then the same positive control marker.
+    #[cfg(unix)]
+    fn herdr_cli_blocked_child_body(case: &str) {
+        let log = std::path::PathBuf::from(jcode_env::var_os(HERDR_CLI_LOG).expect("log path"));
+        let logged_lines = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let wait_for = |count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if logged_lines() >= count {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        let mut app = super::super::tests::create_test_app();
+        app.runtime_mode = super::super::AppRuntimeMode::RemoteClient;
+        app.suppress_terminal_title_updates = false;
+        app.permission_waiting = true;
+        app.sync_herdr_agent_state();
+        if case == "on" {
+            assert!(wait_for(1), "blocked transition not sent");
+        } else {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None);
+        let marker = if case == "on" { 2 } else { 1 };
+        assert!(wait_for(marker), "control marker not sent");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_event_blocked_herdr_cli_false_sends_no_blocked_report() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("off") {
+            herdr_cli_blocked_child_body("off");
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "off",
+            "tui::app::terminal_title::sink_tests::status_event_blocked_herdr_cli_false_sends_no_blocked_report",
+            Some("[status]\nherdr_cli = false\n"),
+        );
+        assert_eq!(
+            calls.len(),
+            1,
+            "herdr_cli = false must not send a blocked report; only the control marker is expected: {calls:?}"
+        );
+        assert!(!calls.iter().any(|c| c.contains("--state blocked")), "{calls:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_event_blocked_herdr_cli_default_sends_blocked_report() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("on") {
+            herdr_cli_blocked_child_body("on");
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "on",
+            "tui::app::terminal_title::sink_tests::status_event_blocked_herdr_cli_default_sends_blocked_report",
+            None,
+        );
+        assert!(
+            calls.iter().any(|c| c.contains("--state blocked")),
+            "default herdr_cli must report blocked on a permission wait: {calls:?}"
+        );
+    }
+
+    /// Child body for the TUI JSON line test. Drives a real turn through the
+    /// TUI sync path: working, then a permission wait, then its resolve, then idle.
+    /// The TUI must write `working` and `idle`. The wait's `blocked` and the
+    /// `working` that resolves it are server-owned, so the TUI writes neither.
+    #[cfg(unix)]
+    fn tui_json_child_body() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.runtime_mode = crate::tui::app::AppRuntimeMode::RemoteClient;
+        app.is_remote = true;
+        app.remote_session_id = Some("ses_tui_json".to_string());
+        app.suppress_terminal_title_updates = false;
+        app.is_processing = true;
+        app.sync_herdr_agent_state();
+        app.permission_waiting = true;
+        app.sync_herdr_agent_state();
+        app.permission_waiting = false;
+        app.sync_herdr_agent_state();
+        app.is_processing = false;
+        app.sync_herdr_agent_state();
+    }
+
+    /// Env var that marks the TUI JSON child process.
+    #[cfg(unix)]
+    const TUI_JSON_CHILD: &str = "JCODE_TT_TUI_JSON_CHILD";
+
+    /// Runs the TUI JSON child with a real `json_hook` writing to a file, and
+    /// returns the `state` values the hook wrote, in order.
+    #[cfg(unix)]
+    fn tui_json_run_child(test_path: &str) -> Vec<String> {
+        let root = std::env::temp_dir().join(format!(
+            "jcode-tt-tui-json-{}-{}",
+            test_path.replace("::", "-"),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let out = root.join("status.jsonl");
+        let quoted = out.display().to_string().replace('\'', r"'\''");
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[status]\njson_hook = \"cat >> '{quoted}'\"\n"),
+        )
+        .unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args(["--exact", test_path, "--include-ignored", "--nocapture"])
+            .env(TUI_JSON_CHILD, "1")
+            .env("JCODE_HOME", &home)
+            .env("HERDR_ENV", "0")
+            .status()
+            .unwrap();
+        assert!(status.success(), "tui json child failed: {status:?}");
+        std::fs::read_to_string(&out)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).expect("valid json line");
+                v["state"].as_str().unwrap_or("").to_string()
+            })
+            .collect()
+    }
+
+    /// Requirement 4.4 on the TUI side: a permission wait adds no TUI line. The
+    /// TUI writes `working` at turn start and `idle` at turn end. The wait's
+    /// `blocked` and the `working` that resolves it are server-owned, so the
+    /// TUI writes neither.
+    #[cfg(unix)]
+    #[test]
+    fn status_event_blocked_tui_json_writes_no_line_for_wait() {
+        if jcode_env::var(TUI_JSON_CHILD).ok().as_deref() == Some("1") {
+            tui_json_child_body();
+            return;
+        }
+        let states = tui_json_run_child(
+            "tui::app::terminal_title::sink_tests::status_event_blocked_tui_json_writes_no_line_for_wait",
+        );
+        assert_eq!(
+            states,
+            vec!["working".to_string(), "idle".to_string()],
+            "TUI must write working then idle, with no blocked and no resolve working"
         );
     }
 

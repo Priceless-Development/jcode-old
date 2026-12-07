@@ -103,6 +103,13 @@ pub async fn run() -> Result<()> {
         );
     });
 
+    // Permission waits and resolutions drive the status projection and the
+    // JSON status sink. The Herdr CLI sink is fed from the TUI tick, so it is
+    // not called here.
+    crate::safety::register_permission_status_hook(|session_id, request_id, waiting| {
+        crate::server::permission_status_event(session_id, request_id, waiting);
+    });
+
     // Invert the legacy memory -> skill dependency: memory collects synthetic
     // entries from registered providers, and skill (the higher layer that
     // depends on MemoryEntry) registers its registry->memory adapter here.

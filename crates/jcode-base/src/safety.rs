@@ -12,6 +12,58 @@ type PermissionNotifier = fn(&str, &str, &str);
 
 static PERMISSION_NOTIFIER: OnceLock<PermissionNotifier> = OnceLock::new();
 
+/// A permission request started waiting (`true`) or was resolved (`false`).
+/// Args: `(session_id, request_id, waiting)`. The session id comes from the
+/// request context; a request without one is not reported.
+type PermissionStatusHook = fn(&str, &str, bool);
+
+static PERMISSION_STATUS_HOOK: OnceLock<PermissionStatusHook> = OnceLock::new();
+
+/// Register the hook that turns permission waits into status events.
+///
+/// Registered at startup, like [`register_permission_notifier`], so `safety`
+/// does not depend on the server event bus.
+pub fn register_permission_status_hook(hook: PermissionStatusHook) {
+    let _ = PERMISSION_STATUS_HOOK.set(hook);
+}
+
+/// Test-only record of every status report, so tests can assert the raise and
+/// resolve points without fighting the process-wide `OnceLock` hook.
+#[cfg(test)]
+pub(crate) fn test_status_log() -> &'static Mutex<Vec<(String, String, bool)>> {
+    static LOG: OnceLock<Mutex<Vec<(String, String, bool)>>> = OnceLock::new();
+    LOG.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn report_permission_status(session_id: Option<&str>, request_id: &str, waiting: bool) {
+    #[cfg(test)]
+    if let Some(session_id) = session_id {
+        test_status_log()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((session_id.to_string(), request_id.to_string(), waiting));
+    }
+    if let (Some(hook), Some(session_id)) = (PERMISSION_STATUS_HOOK.get(), session_id) {
+        hook(session_id, request_id, waiting);
+    }
+    if let Some(session_id) = session_id {
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::PermissionStatus {
+            session_id: session_id.to_string(),
+            request_id: request_id.to_string(),
+            waiting,
+        });
+    }
+}
+
+fn session_id_of(request: &PermissionRequest) -> Option<String> {
+    request
+        .context
+        .as_ref()
+        .and_then(|ctx| ctx.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+}
+
 /// Register the permission-request notification dispatcher.
 ///
 /// This inverts the historical `safety -> notifications` dependency: the
@@ -188,6 +240,7 @@ impl SafetySystem {
         let request_id = request.id.clone();
         let action = request.action.clone();
         let description = request.description.clone();
+        let session_id = session_id_of(&request);
         if let Ok(mut q) = self.queue.lock() {
             q.push(request);
             let _ = persist_queue(&q);
@@ -195,6 +248,7 @@ impl SafetySystem {
         // Send high-priority notification for permission request via the
         // registered dispatcher (inverts the safety -> notifications edge).
         dispatch_permission_notification(&action, &description, &request_id);
+        report_permission_status(session_id.as_deref(), &request_id, true);
         PermissionResult::Queued { request_id }
     }
 
@@ -248,10 +302,13 @@ impl SafetySystem {
         message: Option<String>,
     ) -> Result<()> {
         // Remove from queue
+        let mut resolved_session = None;
         if let Ok(mut q) = self.queue.lock() {
+            resolved_session = q.iter().find(|r| r.id == request_id).and_then(session_id_of);
             q.retain(|r| r.id != request_id);
             let _ = persist_queue(&q);
         }
+        report_permission_status(resolved_session.as_deref(), request_id, false);
 
         let decision = Decision {
             request_id: request_id.to_string(),
@@ -391,8 +448,13 @@ pub fn record_permission_via_file(
     } else {
         Vec::new()
     };
+    let resolved_session = queue
+        .iter()
+        .find(|r| r.id == request_id)
+        .and_then(session_id_of);
     queue.retain(|r| r.id != request_id);
     persist_queue(&queue)?;
+    report_permission_status(resolved_session.as_deref(), request_id, false);
 
     let hp = history_path()?;
     if let Some(parent) = hp.parent() {
@@ -718,5 +780,110 @@ mod tests {
                 "request should have been removed from queue"
             );
         });
+    }
+
+    mod status_event {
+        use super::*;
+
+        fn request_for(session: &str, id: &str) -> PermissionRequest {
+            PermissionRequest {
+                id: id.to_string(),
+                action: "email_send".to_string(),
+                description: "send mail".to_string(),
+                rationale: "test".to_string(),
+                urgency: Urgency::Normal,
+                wait: false,
+                created_at: Utc::now(),
+                context: Some(serde_json::json!({ "session_id": session })),
+            }
+        }
+
+        fn fired_for(session: &str) -> Vec<(String, bool)> {
+            test_status_log()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(s, _, _)| s == session)
+                .map(|(_, rid, waiting)| (rid.clone(), *waiting))
+                .collect()
+        }
+
+        /// A permission request raises a wait, and a decision resolves it, for the
+        /// session in the request context. Without the raise and resolve points
+        /// this records nothing and the assertions fail.
+        #[test]
+        fn blocked_request_raises_wait_then_resolves() {
+            with_temp_home(|| {
+                let sys = SafetySystem::new();
+                let session = "sess-blocked-raise";
+                let id = "req-blocked-raise-1";
+                sys.request_permission(request_for(session, id));
+                assert_eq!(fired_for(session), vec![(id.to_string(), true)]);
+
+                sys.record_decision(id, true, "tui", None).unwrap();
+                assert_eq!(
+                    fired_for(session),
+                    vec![(id.to_string(), true), (id.to_string(), false)]
+                );
+            });
+        }
+
+        /// The file writer used by other processes resolves a wait too.
+        #[test]
+        fn blocked_file_decision_resolves_wait() {
+            with_temp_home(|| {
+                let session = "sess-blocked-file";
+                let id = "req-blocked-file-1";
+                let sys = SafetySystem::new();
+                sys.request_permission(request_for(session, id));
+                record_permission_via_file(id, false, "permissions_tui", None).unwrap();
+                assert_eq!(
+                    fired_for(session),
+                    vec![(id.to_string(), true), (id.to_string(), false)]
+                );
+            });
+        }
+
+        /// A permission wait is published to the global bus for its session, so
+        /// client connections can forward it. Without the publish call no matching
+        /// event is found and the assertion fails.
+        #[test]
+        fn blocked_request_publishes_bus_status_for_session() {
+            with_temp_home(|| {
+                let mut rx = crate::bus::Bus::global().subscribe();
+                let session = "sess-blocked-bus";
+                let id = "req-blocked-bus-1";
+                let sys = SafetySystem::new();
+                sys.request_permission(request_for(session, id));
+
+                let mut seen = None;
+                while let Ok(event) = rx.try_recv() {
+                    if let crate::bus::BusEvent::PermissionStatus {
+                        session_id,
+                        request_id,
+                        waiting,
+                    } = event
+                    {
+                        if session_id == session {
+                            seen = Some((request_id, waiting));
+                        }
+                    }
+                }
+                assert_eq!(seen, Some((id.to_string(), true)));
+            });
+        }
+
+        /// A request without a session id reports nothing, so no sink can be
+        /// driven for an unknown session.
+        #[test]
+        fn blocked_request_without_session_reports_nothing() {
+            with_temp_home(|| {
+                let sys = SafetySystem::new();
+                let mut req = request_for("unused", "req-blocked-nosess");
+                req.context = None;
+                sys.request_permission(req);
+                assert!(fired_for("unused").is_empty());
+            });
+        }
     }
 }

@@ -1105,4 +1105,24 @@ pub enum ServerEvent {
         /// Tool call ID this is associated with
         tool_call_id: String,
     },
+
+    /// A safety permission request is waiting on a user decision. Status sinks
+    /// map this to `blocked`.
+    #[serde(rename = "permission_wait")]
+    PermissionWait {
+        /// Safety request ID, matching the later `PermissionResolved`
+        request_id: String,
+        /// Session that raised the request
+        session_id: String,
+    },
+
+    /// A pending permission request was decided or expired. Status sinks map
+    /// this back to `working`.
+    #[serde(rename = "permission_resolved")]
+    PermissionResolved {
+        /// Safety request ID from the matching `PermissionWait`
+        request_id: String,
+        /// Session that raised the request
+        session_id: String,
+    },
 }

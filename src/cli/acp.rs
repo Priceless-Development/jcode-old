@@ -1333,6 +1333,12 @@ impl AcpRuntime {
                 ServerEvent::Interrupted
                 | ServerEvent::TurnStopped { .. }
                 | ServerEvent::ProviderGuardrail { .. } => {}
+                ServerEvent::PermissionWait { session_id, .. } if session_id == session.session_id => {
+                    let _ = self.write_agent_status(&session.session_id, "blocked").await;
+                }
+                ServerEvent::PermissionResolved { session_id, .. } if session_id == session.session_id => {
+                    let _ = self.write_agent_status(&session.session_id, "working").await;
+                }
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
@@ -1583,7 +1589,7 @@ impl AcpRuntime {
         .await
     }
 
-    /// Emits `agent_status` (`working`, `idle`, or `failed`) as a
+    /// Emits `agent_status` (`working`, `idle`, `failed`, or `blocked`) as a
     /// `session/update`. Custom kind: ACP has no standard status update.
     async fn write_agent_status(&self, session_id: &str, state: &str) -> Result<()> {
         if !self.status_acp {

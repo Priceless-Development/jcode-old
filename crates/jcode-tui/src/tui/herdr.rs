@@ -1,9 +1,10 @@
 //! Native agent-state reporting for the herdr terminal multiplexer.
 //!
 //! When jcode runs inside a herdr pane (`HERDR_ENV=1`), it reports its state
-//! (`idle` / `working`), the command that resumes the current session, and
-//! releases the pane when the user quits. The interactive TUI never blocks a
-//! turn on a user decision, so `blocked` is not reported. See
+//! (`idle` / `working` / `blocked`), the command that resumes the current
+//! session, and releases the pane when the user quits. `blocked` is reported
+//! while a tool call waits on a permission decision. The TUI sets it from the
+//! server's `permission_wait` / `permission_resolved` events. See
 //! <https://herdr.dev/docs/add-herdr-support/>.
 //!
 //! Reports go through `"$HERDR_BIN_PATH" pane report-agent ...` on a single
@@ -30,6 +31,9 @@ const MAX_RESUME_BYTES: usize = 8 * 1024;
 pub enum AgentState {
     Idle,
     Working,
+    /// Waiting on a user decision. Only reported once the server delivers a
+    /// permission wait to this client.
+    Blocked,
 }
 
 impl AgentState {
@@ -37,6 +41,7 @@ impl AgentState {
         match self {
             Self::Idle => "idle",
             Self::Working => "working",
+            Self::Blocked => "blocked",
         }
     }
 }
@@ -425,6 +430,28 @@ mod tests {
                 .map(|(_, kv)| *kv)
                 .collect();
             assert_eq!(env(&partial), None, "missing {}", full[skip].0);
+        }
+    }
+
+    /// A permission wait reports `--state blocked` through the same argv builder
+    /// as working and idle. Without the `Blocked` mapping the argument is wrong.
+    mod status_event {
+        use super::super::*;
+
+        #[test]
+        fn blocked_report_args_state_blocked() {
+            let report = StateReport {
+                state: AgentState::Blocked,
+                session_id: None,
+                resume_argv: None,
+            };
+            let args = report_args("pane-blocked-1", &report, 9);
+            let state_at = args
+                .iter()
+                .position(|a| a == "--state")
+                .expect("--state flag present");
+            assert_eq!(args[state_at + 1], "blocked");
+            assert_eq!(args[2], "pane-blocked-1");
         }
     }
 

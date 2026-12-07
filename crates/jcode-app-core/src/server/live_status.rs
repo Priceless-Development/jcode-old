@@ -158,6 +158,14 @@ impl Projection {
                 // belong in the user-facing stop explanation.
             }
             ServerEvent::KvCacheRequest { .. } => self.new_call = true,
+            ServerEvent::PermissionWait { .. } => {
+                self.pause(now);
+                self.value.phase = "blocked".into();
+            }
+            ServerEvent::PermissionResolved { .. } => {
+                self.value.phase = "streaming".into();
+                self.streaming_started.get_or_insert(now);
+            }
             ServerEvent::RetryRollback { .. } => {
                 self.pause(now);
                 self.value.phase = "connecting".into();

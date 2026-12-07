@@ -3490,6 +3490,16 @@ fn handle_server_event_inner(
             app.handle_peer_user_message(&content);
             true
         }
+        ServerEvent::PermissionWait { .. } => {
+            app.permission_waiting = true;
+            app.sync_herdr_agent_state();
+            false
+        }
+        ServerEvent::PermissionResolved { .. } => {
+            app.permission_waiting = false;
+            app.sync_herdr_agent_state();
+            false
+        }
         _ => false,
     }
 }

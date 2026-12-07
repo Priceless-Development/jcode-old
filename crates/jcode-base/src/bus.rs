@@ -431,6 +431,14 @@ pub enum BusEvent {
     /// client connections consume it, to push a fresh snapshot to windows
     /// showing that session.
     TodoStateStored(String),
+    /// A safety permission request for a session started waiting (`waiting`)
+    /// or was resolved. Client connections forward it as `PermissionWait` or
+    /// `PermissionResolved` to that session only.
+    PermissionStatus {
+        session_id: String,
+        request_id: String,
+        waiting: bool,
+    },
     /// The coordinator changed a lane a worker owns; the worker's todo list
     /// was rewritten to match and the worker should be told.
     LaneEdited(LaneEdited),
