@@ -4061,6 +4061,7 @@ dependencies = [
  "jcode-env",
  "jcode-harness-api",
  "jcode-session-types",
+ "jcode-storage",
  "jcode-sys",
  "jcode-todo-policy",
  "jcode-transport",

@@ -8,6 +8,7 @@ description = "Harness API endpoint: bridges versioned API clients onto the inte
 [dependencies]
 jcode-env = { path = "../jcode-env" }
 jcode-sys = { path = "../jcode-sys" }
+jcode-storage = { path = "../jcode-storage" }
 anyhow = "1"
 jcode-harness-api = { path = "../jcode-harness-api" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }

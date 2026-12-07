@@ -33,6 +33,7 @@ fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("unknown option {other}; see --help"),
         }
     }
+    jcode_storage::normalize_jcode_home_env();
     jcode_harness_api_server::allocator::configure();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
