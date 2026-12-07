@@ -91,6 +91,9 @@ fn build_shell_command_scratch_defaults_to_cache_when_home_unset() {
     // cache. jcode_env::cache_dir honors XDG_CACHE_HOME on Linux only.
     let cache_root = tempfile::tempdir().expect("cache tempdir");
     let _cache = jcode_env::EnvVarGuard::set("XDG_CACHE_HOME", cache_root.path());
+    // Non-Linux platforms ignore XDG_CACHE_HOME and derive the cache from HOME.
+    // Declared after the XDG guard so it drops first; cache_root outlives both.
+    let _home = jcode_env::EnvVarGuard::set("HOME", cache_root.path());
     let expected = crate::storage::scratch_dir().expect("default scratch directory");
     #[cfg(target_os = "linux")]
     assert_eq!(expected, cache_root.path().join("jcode/scratch"));

@@ -62,16 +62,23 @@ pub fn prune_stale_scratch() {
     let Ok(base) = storage::jcode_dir() else {
         return;
     };
+    // An empty JCODE_HOME yields a relative base; never resolve the stamp or
+    // legacy dir against the daemon's working directory.
+    if !base.is_absolute() {
+        return;
+    }
     if !prune_due(&base) {
         return;
     }
     let explicit = jcode_env::var_os("JCODE_SCRATCH_DIR")
         .filter(|value| !value.to_string_lossy().trim().is_empty())
         .map(PathBuf::from);
+    let legacy = Some(base.join("scratch"));
     let (targets, custom) = scratch_prune_plan(
         storage::default_scratch_dir(),
-        Some(base.join("scratch")),
+        legacy,
         explicit,
+        jcode_env::home_dir(),
     );
     if targets.is_empty() {
         return;
@@ -104,8 +111,9 @@ fn scratch_prune_targets(
     default: Option<PathBuf>,
     legacy: Option<PathBuf>,
     explicit: Option<PathBuf>,
+    home: Option<PathBuf>,
 ) -> Vec<PathBuf> {
-    scratch_prune_plan(default, legacy, explicit).0
+    scratch_prune_plan(default, legacy, explicit, home).0
 }
 
 /// Returns `(targets, custom)`: the directories a prune pass should walk
@@ -123,22 +131,48 @@ fn scratch_prune_targets(
 /// - A custom directory is never pruned: any target equal to or beneath it is
 ///   dropped, and it is returned as `custom` so the caller can protect it when
 ///   it is nested inside a target (see [`protected_dirs`]).
+/// - `default` and `legacy` must be absolute paths before canonicalization. A
+///   relative path would resolve against the process working directory, so it
+///   is dropped.
+/// - Safety floor: a candidate whose canonical path is `/`, equals `home`, or
+///   is an ancestor of `home` is dropped, so a symlinked default pointing at
+///   the home directory or the filesystem root is never walked.
+/// - If `explicit` exists (even as a dangling symlink) but cannot be
+///   canonicalized, its real location is unknown, so nothing is pruned.
 fn scratch_prune_plan(
     default: Option<PathBuf>,
     legacy: Option<PathBuf>,
     explicit: Option<PathBuf>,
+    home: Option<PathBuf>,
 ) -> (Vec<PathBuf>, Option<PathBuf>) {
-    let explicit = explicit.map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
+    let explicit = match explicit {
+        Some(dir) => match std::fs::canonicalize(&dir) {
+            Ok(canonical) => Some(canonical),
+            Err(_) if std::fs::symlink_metadata(&dir).is_ok() => {
+                return (Vec::new(), Some(dir));
+            }
+            Err(_) => Some(dir),
+        },
+        None => None,
+    };
+    let home = home.map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
     let default = default
-        .filter(|dir| dir.is_dir())
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
         .and_then(|dir| std::fs::canonicalize(dir).ok());
     let legacy = legacy
-        .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()))
+        .filter(|dir| {
+            dir.is_absolute()
+                && std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir())
+        })
         .and_then(|dir| std::fs::canonicalize(dir).ok());
     let custom =
         explicit.filter(|dir| Some(dir) != default.as_ref() && Some(dir) != legacy.as_ref());
     let mut targets: Vec<PathBuf> = Vec::new();
     for candidate in [default, legacy].into_iter().flatten() {
+        if candidate.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&candidate))
+        {
+            continue;
+        }
         if let Some(custom) = &custom
             && candidate.starts_with(custom)
         {
@@ -376,6 +410,7 @@ mod tests {
             Some(default.path().to_path_buf()),
             Some(legacy.clone()),
             None,
+            None,
         );
         let legacy_canon = fs::canonicalize(&legacy).unwrap();
         assert_eq!(targets.len(), 2);
@@ -400,6 +435,7 @@ mod tests {
             Some(custom.path().to_path_buf()),
             None,
             Some(custom.path().to_path_buf()),
+            None,
         );
         assert_eq!(targets, vec![fs::canonicalize(custom.path()).unwrap()]);
         assert_eq!(custom_dir, None);
@@ -412,6 +448,7 @@ mod tests {
             Some(nested),
             Some(legacy.clone()),
             Some(custom.path().to_path_buf()),
+            None,
         );
         let custom_canon = fs::canonicalize(custom.path()).unwrap();
         assert_eq!(custom_dir, Some(custom_canon.clone()));
@@ -432,6 +469,7 @@ mod tests {
             Some(default.path().to_path_buf()),
             Some(legacy.clone()),
             Some(legacy.clone()),
+            None,
         );
         assert_eq!(custom, None);
         assert_eq!(targets.len(), 2);
@@ -451,8 +489,12 @@ mod tests {
         age(&stale.join("f"), 30 * DAY);
         age(&stale, 30 * DAY);
 
-        let (targets, custom) =
-            scratch_prune_plan(Some(default.path().to_path_buf()), None, Some(mine.clone()));
+        let (targets, custom) = scratch_prune_plan(
+            Some(default.path().to_path_buf()),
+            None,
+            Some(mine.clone()),
+            None,
+        );
         assert_eq!(targets, vec![fs::canonicalize(default.path()).unwrap()]);
         assert_eq!(custom, Some(fs::canonicalize(&mine).unwrap()));
 
@@ -471,8 +513,68 @@ mod tests {
         let legacy = home.path().join("scratch");
         std::os::unix::fs::symlink(default.path(), &legacy).unwrap();
 
-        let targets = scratch_prune_targets(Some(default.path().to_path_buf()), Some(legacy), None);
+        let targets =
+            scratch_prune_targets(Some(default.path().to_path_buf()), Some(legacy), None, None);
         let default_canon = fs::canonicalize(default.path()).unwrap();
         assert_eq!(targets, vec![default_canon]);
+    }
+
+    #[test]
+    fn scratch_prune_relative_candidates_are_rejected() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        // A real `scratch` dir exists, but the relative input must be dropped
+        // before canonicalize can resolve it against the working directory.
+        fs::create_dir_all(tmp.path().join("scratch")).unwrap();
+        let (targets, custom) = scratch_prune_plan(
+            Some(PathBuf::from("scratch")),
+            Some(PathBuf::from("scratch")),
+            None,
+            None,
+        );
+        assert!(targets.is_empty(), "relative input must not be a target");
+        assert_eq!(custom, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_prune_safety_floor_rejects_home_root_and_ancestors() {
+        let outer = tempfile::tempdir().expect("outer");
+        let home = outer.path().join("home");
+        fs::create_dir_all(home.join("cache/scratch")).unwrap();
+
+        // Symlinked default pointing at home is dropped.
+        let link = outer.path().join("link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let targets = scratch_prune_targets(Some(link), None, None, Some(home.clone()));
+        assert!(targets.is_empty(), "home must not be a target: {targets:?}");
+
+        // An ancestor of home is dropped too, as is the filesystem root.
+        let targets = scratch_prune_targets(
+            Some(outer.path().to_path_buf()),
+            None,
+            None,
+            Some(home.clone()),
+        );
+        assert!(targets.is_empty());
+        let targets = scratch_prune_targets(Some(PathBuf::from("/")), None, None, None);
+        assert!(targets.is_empty(), "root must not be a target");
+
+        // A real directory under home is still a target.
+        let real = home.join("cache/scratch");
+        let targets = scratch_prune_targets(Some(real.clone()), None, None, Some(home));
+        assert_eq!(targets, vec![fs::canonicalize(real).unwrap()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_prune_unresolvable_explicit_prunes_nothing() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let default = tmp.path().join("default");
+        fs::create_dir_all(&default).unwrap();
+        // A self-referential symlink exists but cannot be canonicalized.
+        let explicit = tmp.path().join("loop");
+        std::os::unix::fs::symlink(&explicit, &explicit).unwrap();
+        let (targets, _) = scratch_prune_plan(Some(default), None, Some(explicit), None);
+        assert!(targets.is_empty());
     }
 }
