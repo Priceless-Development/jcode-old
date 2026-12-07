@@ -1,0 +1,9 @@
+schema: spec-driven
+created: 2026-12-07
+goal: One session-name resolver, projected to herdr as a label
+affected_areas:
+  - jcode-base session naming
+  - jcode-core id
+  - jcode-tui herdr
+x-tracker: PER-125
+x-downstream: PER-115
