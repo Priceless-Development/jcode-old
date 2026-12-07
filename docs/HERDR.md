@@ -20,7 +20,7 @@ Jcode already:
 
 ### OSC 7501 status sequences
 
-- Herdr 0.9.5 does not recognise OSC 7501. The 0.9.5 binary has no 7501 literal. This comes from inspecting the binary and is unconfirmed by a live test.
+- The Herdr 0.9.5 binary contains an OSC 7501 parser. Its error strings are `invalid OSC 7501 report`, `OSC 7501 sequence too long`, and `payload is not escape code safe UTF-8`. A live test on plain shell panes showed the exact jcode bytes change nothing. Agent-pane behavior and the accepted state set grammar are unconfirmed and need `herdr agent start` to test. The CLI sink remains the verified 0.9.5 path.
 - Newer herdr-core and herdr-app builds advertise OSC 7501.
 - The Herdr CLI sink (`pane report-agent` / `pane release-agent`) is the 0.9.5 path for agent status.
 - The OSC 7501 sequence (`ESC ]7501;state=<state>:app=jcode ESC \`) is written by `write_transition` in `crates/jcode-tui/src/tui/app/terminal_title.rs`. It is written only when stdout is a TTY, `HERDR_ENV=1` (`herdr_env_from_lookup`), and `[status] osc7501` is true. `sink_policy` combines the env and config checks. The 0.9.5 status path is the CLI sink, not this sequence.
