@@ -20,6 +20,8 @@
 ## 4. Runtime acceptance
 
 - [ ] 4.1 If later authorized to apply the change, add `cache_ttl_secs = { "claude-*" = 3600 }` under `[providers.omni]` in local `~/.jcode/config.toml` only after comparing its current content (untracked, not committed). Build selfdev and run on an isolated socket per `.agents/AGENTS.md`. Capture debug_socket frames for `idle Nm` on Sol and the `⏳ cache` countdown on Claude; use a test fixture for 55m if a runtime time hook is unavailable. Do not disturb the shared daemon.
+BLOCKED (recorded 2026-12-07): runtime acceptance observed the `⏳ cache` countdown and the user-configured label live on an isolated socket (75s profile TTL, not the 3600s path). `idle Nm` cannot be observed in the running TUI: c6b81e712 removed `KvCache` from `WidgetKind::all_by_priority()` and `info_widget_tests.rs` asserts it stays out, so the widget that carries the idle segment is not rendered. Needs a decision: (1) render idle in a visible surface (Overview or status line), (2) re-add `KvCache` to the layout, or (3) amend the spec. 4.1 stays open. Do not archive.
+
 Optional follow-up, not an acceptance gate: if a later execution request permits billable calls, keep a real Claude omni session idle for 6 to 59m, send a prompt, and record `read_pct`/`miss`. A high read is consistent with 1h but does not prove it; near-zero can have other causes. Do not automatically change configured retention on a single miss.
 
 Shared-daemon promotion/reload is separate from this change's isolated acceptance and needs the user's restart authorization.
