@@ -173,6 +173,20 @@ pub fn jcode_dir() -> Result<PathBuf> {
     Ok(home.join(".jcode"))
 }
 
+/// Treat an empty or whitespace-only `JCODE_HOME` as unset.
+///
+/// Call once at process startup, before any reader. An empty value would
+/// otherwise resolve `jcode_dir()` against the process cwd and scatter
+/// logs, config, and state files there. Removing the variable from the
+/// overlay also drops it for child processes.
+pub fn normalize_jcode_home_env() {
+    if let Some(value) = jcode_env::var_os("JCODE_HOME")
+        && value.to_string_lossy().trim().is_empty()
+    {
+        jcode_env::remove_var("JCODE_HOME");
+    }
+}
+
 /// Whether `JCODE_HOME` redirects this process away from the user's real
 /// `~/.jcode` directory.
 ///
@@ -811,6 +825,47 @@ pub fn touch_stamp(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod env_file_tests {
     use super::*;
+
+    #[test]
+    fn empty_jcode_home_is_normalized_to_unset() {
+        let _lock = test_jcode_home_lock();
+        let home = tempfile::tempdir().expect("home dir");
+        let _home = jcode_env::EnvVarGuard::set("HOME", home.path());
+        let _jcode_home = jcode_env::EnvVarGuard::set("JCODE_HOME", "");
+
+        normalize_jcode_home_env();
+
+        assert!(jcode_env::var_os("JCODE_HOME").is_none());
+        assert_eq!(jcode_dir().expect("jcode dir"), home.path().join(".jcode"));
+    }
+
+    #[test]
+    fn whitespace_jcode_home_is_normalized_to_unset() {
+        let _lock = test_jcode_home_lock();
+        let home = tempfile::tempdir().expect("home dir");
+        let _home = jcode_env::EnvVarGuard::set("HOME", home.path());
+        let _jcode_home = jcode_env::EnvVarGuard::set("JCODE_HOME", "   \t ");
+
+        normalize_jcode_home_env();
+
+        assert!(jcode_env::var_os("JCODE_HOME").is_none());
+        assert_eq!(jcode_dir().expect("jcode dir"), home.path().join(".jcode"));
+    }
+
+    #[test]
+    fn configured_jcode_home_is_left_unchanged() {
+        let _lock = test_jcode_home_lock();
+        let custom = tempfile::tempdir().expect("custom home");
+        let _jcode_home = jcode_env::EnvVarGuard::set("JCODE_HOME", custom.path());
+
+        normalize_jcode_home_env();
+
+        assert_eq!(
+            jcode_env::var_os("JCODE_HOME").as_deref(),
+            Some(custom.path().as_os_str())
+        );
+        assert_eq!(jcode_dir().expect("jcode dir"), custom.path());
+    }
 
     #[test]
     fn env_upsert_rejects_key_and_value_injection() {

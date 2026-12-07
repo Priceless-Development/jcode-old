@@ -104,6 +104,7 @@ fn main() -> Result<()> {
 
 fn run_main() -> Result<()> {
     configure_system_allocator();
+    jcode::storage::normalize_jcode_home_env();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // SessionStart hooks should be effectively invisible to Claude Code and

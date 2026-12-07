@@ -60,6 +60,7 @@ struct ToolCase {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    jcode::storage::normalize_jcode_home_env();
     let args = Args::parse();
 
     let workspace = if let Some(cwd) = args.cwd {
