@@ -9,7 +9,7 @@
 - [x] 2.2 Add `reasoning_effort: Option<String>` to `RunCommandReport` (`src/cli/commands.rs:1821-1827`) and to the ndjson `done` object (`:3083-3100`), from `provider.reasoning_effort()`. Verify: `justrust test -p jcode --lib run_` passes with a test that serializes the report and asserts the `reasoning_effort` key.
 
 ## 3. Acceptance
-- [ ] 3.1 `justrust check -p jcode`, then `justrust test -p jcode-session-types -p jcode-base -p jcode-app-core -p jcode` filtered as in 1.1-2.2. Verify: all exit 0.
-- [ ] 3.2 `selfdev build-reload` (TUI target); in herdr run `to-herdr --dry-run`. Verify: `jcode session title <live id> --json` prints the todo title, and the dry-run labels show titles without the `<animal>:` prefix, each ≤30 cells.
+- [x] 3.1 `justrust check -p jcode`, then `justrust test -p jcode-session-types -p jcode-base -p jcode-app-core -p jcode` filtered as in 1.1-2.2. Verify: all exit 0.
+- [x] 3.2 `selfdev build-reload` (TUI target); in herdr run `to-herdr --dry-run`. Verify: `jcode session title <live id> --json` prints the todo title, and the dry-run labels show titles without the `<animal>:` prefix, each ≤30 cells.
 - [ ] 3.3 Owner-run (network): isolated per AGENTS.md (private `JCODE_HOME`, `TMPDIR`, `JCODE_TEST_SESSION=1`, `--socket`), `./target/selfdev/jcode run --no-update --socket "$root/s.sock" -m omni:claude-opus-5.5 --effort medium --json "reply ok" | jq -r .reasoning_effort`. Verify: prints `medium`. Record that upstream honoring by the Omni gateway stays UNKNOWN unless `usage` reasoning tokens differ between `--effort low` and `--effort high`.
-- [ ] 3.4 Verify: `openspec validate session-title-and-run-effort --strict` exits 0.
+- [x] 3.4 Verify: `openspec validate session-title-and-run-effort --strict` exits 0.
