@@ -1,3 +1,10 @@
+#[test]
+fn plan_title_schema_asks_for_topic_activity_form() {
+    let schema = TodoTool::new().parameters_schema().to_string();
+    assert!(schema.contains("<topic>: <activity>"));
+    assert!(schema.contains("about 30 cells max"));
+}
+
 #[tokio::test]
 async fn hierarchy_invalid_writes_are_atomic() {
     let _guard = crate::storage::lock_test_env();
@@ -287,7 +294,7 @@ fn model_facing_descriptions_stay_compact() {
     // Item-field guidance is written once, on add. Other routes are open.
     assert!(bytes < 2_600, "todo descriptions grew to {bytes} bytes");
     assert!(
-        schema.to_string().len() < 6_680,
+        schema.to_string().len() < 6_690,
         "todo schema grew to {} bytes",
         schema.to_string().len()
     );

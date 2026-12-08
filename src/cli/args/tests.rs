@@ -431,6 +431,69 @@ fn session_rename_subcommand_parses() {
 }
 
 #[test]
+fn session_title_subcommand_parses() {
+    let args = Args::try_parse_from([
+        "jcode",
+        "session",
+        "title",
+        "fox",
+        "--json",
+        "--max-cells",
+        "30",
+    ])
+    .unwrap();
+    match args.command {
+        Some(Command::Session(SessionCommand::Title {
+            session,
+            json,
+            max_cells,
+        })) => {
+            assert_eq!(session, "fox");
+            assert!(json);
+            assert_eq!(max_cells, Some(30));
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+
+    let args = Args::try_parse_from(["jcode", "session", "title", "fox"]).unwrap();
+    match args.command {
+        Some(Command::Session(SessionCommand::Title {
+            json, max_cells, ..
+        })) => {
+            assert!(!json);
+            assert!(max_cells.is_none());
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+}
+
+#[test]
+fn run_effort_flag_parses() {
+    let args =
+        Args::try_parse_from(["jcode", "run", "--effort", "medium", "--json", "hello"]).unwrap();
+    match args.command {
+        Some(Command::Run {
+            json,
+            ndjson,
+            effort,
+            message,
+        }) => {
+            assert!(json);
+            assert!(!ndjson);
+            assert_eq!(effort.as_deref(), Some("medium"));
+            assert_eq!(message, "hello");
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+
+    let args = Args::try_parse_from(["jcode", "run", "hello"]).unwrap();
+    match args.command {
+        Some(Command::Run { effort, .. }) => assert!(effort.is_none()),
+        other => panic!("unexpected command: {:?}", other),
+    }
+}
+
+#[test]
 fn cloud_sessions_subcommands_parse() {
     let args = Args::try_parse_from([
         "jcode",
@@ -955,6 +1018,7 @@ fn run_json_subcommand_parses() {
             json,
             ndjson,
             message,
+            ..
         }) => {
             assert!(json);
             assert!(!ndjson);
@@ -972,6 +1036,7 @@ fn run_ndjson_subcommand_parses() {
             json,
             ndjson,
             message,
+            ..
         }) => {
             assert!(!json);
             assert!(ndjson);

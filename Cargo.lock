@@ -4652,6 +4652,7 @@ dependencies = [
  "jcode-sys",
  "memchr",
  "serde",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]

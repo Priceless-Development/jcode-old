@@ -1,3 +1,5 @@
+pub use jcode_session_types::fit_cells;
+
 const LINUX_PROCESS_TITLE_LIMIT: usize = 15;
 #[cfg(target_os = "linux")]
 const KILLALL_PROCESS_NAME: &str = "jcode";
@@ -32,16 +34,6 @@ fn capitalize_ascii_label(label: &str) -> String {
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let truncated: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{}…", truncated)
-    } else {
-        truncated
-    }
-}
-
 pub fn terminal_session_label(session_name: &str, display_title: Option<&str>) -> String {
     let fallback = capitalize_ascii_label(session_name);
     let Some(title) = display_title.and_then(normalized_display_title) else {
@@ -50,7 +42,7 @@ pub fn terminal_session_label(session_name: &str, display_title: Option<&str>) -
     if title.eq_ignore_ascii_case(session_name) || title.eq_ignore_ascii_case(&fallback) {
         return fallback;
     }
-    format!("{} ({})", truncate_chars(&title, 48), session_name)
+    format!("{} ({})", fit_cells(&title, 48), session_name)
 }
 
 /// Resolve the human-authored title used by terminal windows and `/resume`.
@@ -79,7 +71,7 @@ pub fn terminal_window_title(
 ) -> String {
     let display_title = display_title
         .and_then(normalized_display_title)
-        .map(|title| truncate_chars(&title, 48));
+        .map(|title| fit_cells(&title, 48));
     let suffix = if is_selfdev { " [self-dev]" } else { "" };
     let title = match display_title {
         Some(title) => format!("{icon} {title}{suffix}"),
@@ -154,6 +146,20 @@ mod tests {
         );
         assert_eq!(terminal_session_label("fox", Some("Fox")), "Fox");
         assert_eq!(terminal_session_label("fox", None), "Fox");
+    }
+
+    #[test]
+    fn terminal_window_title_cuts_wide_titles_to_48_cells() {
+        let title = "漢".repeat(40);
+        let label = terminal_window_title("🐙", Some(&title), None, false);
+        assert_eq!(label, format!("🐙 {}…", "漢".repeat(23)));
+    }
+
+    #[test]
+    fn terminal_session_label_cuts_wide_titles_to_48_cells() {
+        let title = "🚀".repeat(30);
+        let label = terminal_session_label("fox", Some(&title));
+        assert_eq!(label, format!("{}… (fox)", "🚀".repeat(23)));
     }
 
     #[test]

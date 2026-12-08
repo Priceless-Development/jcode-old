@@ -9,6 +9,7 @@ chrono = { version = "0.4", features = ["serde"] }
 jcode-message-types = { path = "../jcode-message-types" }
 memchr = "2"
 serde = { version = "1", features = ["derive", "rc"] }
+unicode-width = "0.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 jcode-sys = { path = "../jcode-sys" }
