@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Single session name resolution
-Jcode SHALL derive a session's display name from one shared resolver with the precedence short name, then name parsed from the id, then none. The local and remote TUI paths and the process title SHALL use it. A purely numeric parsed segment SHALL NOT be treated as a name.
+Jcode SHALL derive a session's display name from one shared resolver with the precedence short name, then name parsed from the id, then none. The local and remote TUI paths, the terminal title and the process title SHALL use it. A purely numeric parsed segment SHALL NOT be treated as a name.
 
 #### Scenario: Local and remote agree
 - **WHEN** the same session is shown through the local path and the remote path
@@ -10,13 +10,15 @@ Jcode SHALL derive a session's display name from one shared resolver with the pr
 #### Scenario: Legacy numeric id
 - **WHEN** the id is `session_1234567890_9876543210` and no short name is set
 - **THEN** the resolver returns no name and callers fall back to the id without presenting the timestamp as a name
+- **AND** the local and remote paths both show the id, and the `client:` header row is cut to the terminal width by display cells
+- **AND** no herdr label is sent for it unless the session has a rename title
 
 #### Scenario: Short name wins
 - **WHEN** a short name is set and the id embeds a different name
 - **THEN** the short name is used
 
 ### Requirement: Name projected to herdr
-Inside a herdr pane, Jcode SHALL include the session display label in its agent report, truncated to fit by Unicode display cells. Name projection SHALL NOT change the reported session id, ownership, sequence or resume command.
+Inside a herdr pane, Jcode SHALL include the session display label in its agent report, truncated to fit by Unicode display cells, counted per grapheme cluster with the ellipsis included, and control or invisible characters SHALL be dropped. A name with no visible character SHALL give no label. Name projection SHALL NOT change the reported session id, ownership, sequence or resume command.
 
 #### Scenario: Label reaches the pane
 - **WHEN** a turn changes state in a herdr pane for a named session
@@ -33,12 +35,21 @@ Inside a herdr pane, Jcode SHALL include the session display label in its agent 
 
 #### Scenario: Tab label follows the session name
 - **WHEN** a labelled report is sent from a herdr pane
-- **THEN** Jcode resolves the owning tab with `herdr pane get` and renames it with `herdr tab rename` to the label
-- **AND** the tab is renamed again only when the label changes
+- **THEN** Jcode resolves the owning tab (`HERDR_TAB_ID`, else `herdr pane get`) and reads its current label with `herdr tab get`
+- **AND** Jcode renames the tab with `herdr tab rename` only when that label is herdr's default numeric label (all digits) or the label Jcode last applied
+- **AND** the tab is renamed again only when the label changes, and keeps working after herdr rejected the pane `--message` label
+
+#### Scenario: Other labels are never overwritten
+- **WHEN** the tab label was set by hand or by another tool
+- **THEN** the tab is not renamed, and the pane report still carries the label
+
+#### Scenario: Tab label unreadable
+- **WHEN** `herdr tab get` fails or returns no label
+- **THEN** the rename is skipped and the next report retries
 
 #### Scenario: Failed tab rename retries
 - **WHEN** `herdr tab rename` fails
-- **THEN** the failure is ignored, the label is not remembered, and the next report retries the rename
+- **THEN** the failure is ignored, the label is not remembered, and the next report sent after a state transition retries the rename
 
 ### Requirement: Name changes are re-projected
 A session rename, a title change, or late availability of the remote session id SHALL trigger a herdr report within the existing coalescing rules, even when no turn transition occurs.

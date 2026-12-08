@@ -15,9 +15,11 @@
 use std::io::Read;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Stable integration id. Must not start with `herdr:`.
 const SOURCE: &str = "jcode";
@@ -30,6 +32,8 @@ const MAX_RESUME_ARGS: usize = 64;
 const MAX_RESUME_BYTES: usize = 8 * 1024;
 /// Longest session label in display cells, for the pane report and the tab.
 const MAX_LABEL_CELLS: usize = 40;
+/// Most bytes read from one captured herdr reply. Replies we parse are tiny.
+const MAX_CAPTURE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
@@ -65,6 +69,8 @@ pub struct StateReport {
 struct HerdrEnv {
     bin: String,
     pane_id: String,
+    /// `HERDR_TAB_ID` when herdr exported it. Saves a `pane get` per rename.
+    tab_id: Option<String>,
 }
 
 impl HerdrEnv {
@@ -79,6 +85,7 @@ impl HerdrEnv {
         Some(Self {
             bin: non_empty("HERDR_BIN_PATH")?,
             pane_id: non_empty("HERDR_PANE_ID")?,
+            tab_id: non_empty("HERDR_TAB_ID"),
         })
     }
 }
@@ -108,8 +115,10 @@ static RESUME_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 /// Set once herdr rejects a report carrying a label. The label is then
 /// dropped from later reports; state, session id and resume still go out.
 static LABEL_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
-/// The label last applied to the owning tab. Only a successful rename is
-/// recorded, so a failed one is retried on the next report.
+/// The label this process last applied to the owning tab. Only a successful
+/// rename is recorded, so a failed one is retried on the next report. It also
+/// marks the tab label as ours: a tab showing anything else was set by the
+/// user or another tool and is left alone.
 static LAST_TAB_LABEL: Mutex<Option<String>> = Mutex::new(None);
 
 fn reporter() -> Option<&'static Reporter> {
@@ -139,14 +148,26 @@ fn reporter() -> Option<&'static Reporter> {
         .as_ref()
 }
 
-/// Report the current state, session and display label. Cheap enough for every
-/// UI tick: outside herdr it returns immediately, and unchanged state is dropped
-/// without allocating. A newer report replaces one that has not been sent. A
-/// label change alone is reported, so a rename while idle reaches herdr.
+/// True when this process runs in a herdr pane and the reporter is alive.
+/// Callers use it to skip building a label (which allocates) on every frame
+/// when jcode is not inside herdr.
+pub fn active() -> bool {
+    reporter().is_some()
+}
+
+/// Report the current state, session and display label. Outside herdr it
+/// returns immediately, but the caller has already built `label`, so gate that
+/// work with [`active`]. Inside herdr an unchanged report is dropped without
+/// allocating. A newer report replaces one that has not been sent. A label
+/// change alone is reported, so a rename while idle reaches herdr.
 pub fn sync(state: AgentState, session_id: Option<&str>, label: Option<&str>) {
     let Some(reporter) = reporter() else {
         return;
     };
+    submit(reporter, state, session_id, label);
+}
+
+fn submit(reporter: &Reporter, state: AgentState, session_id: Option<&str>, label: Option<&str>) {
     let report = {
         let mut last = lock(&reporter.last_submitted);
         if last.as_ref().is_some_and(|last| {
@@ -225,10 +246,12 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
     if RESUME_UNSUPPORTED.load(Ordering::Relaxed) {
         report.resume_argv = None;
     }
+    // The tab rename never uses `--message`, so keep the label for it before a
+    // label downgrade clears it from the report.
+    let tab_label = report.label.clone();
     if LABEL_UNSUPPORTED.load(Ordering::Relaxed) {
         report.label = None;
     }
-    let label = report.label.clone();
     let mut status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
     // A usage error on a report that carried a label means "this herdr predates
     // the label flag". Retry without it; state, session id and resume stay.
@@ -237,7 +260,9 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
         status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
         if status.is_some_and(|status| status.success()) {
             LABEL_UNSUPPORTED.store(true, Ordering::Relaxed);
-            crate::logging::info("herdr: this herdr rejects the session label, reporting state only");
+            crate::logging::info(
+                "herdr: this herdr rejects the session label, reporting state only",
+            );
         }
     }
     // Only a usage error on a report that carried a resume command means
@@ -253,21 +278,37 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
             );
         }
     }
-    if let Some(label) = label {
+    if let Some(label) = tab_label {
         project_tab_label(env, &label);
     }
 }
 
 /// Rename the tab that owns this pane to `label`. Runs on the reporter thread,
-/// never the UI thread. Only a successful rename is remembered, so a failure
-/// (old herdr, pane gone, timeout) is retried on the next report with a label.
+/// never the UI thread.
+///
+/// The tab is renamed only when its current label is herdr's default numeric
+/// label or the label this process applied last, so a label set by hand or by
+/// another tool is never overwritten. When the current label cannot be read the
+/// rename is skipped. Only a successful rename (or a tab that already shows
+/// `label`) is remembered, so a failure is retried on the next report.
 fn project_tab_label(env: &HerdrEnv, label: &str) {
     if lock(&LAST_TAB_LABEL).as_deref() == Some(label) {
         return;
     }
-    let Some(tab_id) = pane_tab_id(env) else {
+    let Some(tab_id) = owning_tab_id(env) else {
         return;
     };
+    let Some(current) = tab_label(env, &tab_id) else {
+        return;
+    };
+    if current == label {
+        *lock(&LAST_TAB_LABEL) = Some(label.to_owned());
+        return;
+    }
+    let ours = lock(&LAST_TAB_LABEL).as_deref() == Some(current.as_str());
+    if !ours && !is_default_tab_label(&current) {
+        return;
+    }
     let renamed = run_herdr(
         &env.bin,
         &["tab".into(), "rename".into(), tab_id, label.to_owned()],
@@ -277,16 +318,56 @@ fn project_tab_label(env: &HerdrEnv, label: &str) {
     }
 }
 
-/// The tab id of this pane, read from `herdr pane get`. Any field named
-/// `tab_id` that holds a string counts, so the lookup does not depend on the
-/// envelope herdr wraps the pane in.
-fn pane_tab_id(env: &HerdrEnv) -> Option<String> {
+/// herdr names a new tab by its number, so an all-digit label was never chosen.
+fn is_default_tab_label(label: &str) -> bool {
+    !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The current label of `tab_id`, from `herdr tab get`
+/// (`{"result":{"tab":{"label":...}}}`). `None` when the call or parse fails.
+fn tab_label(env: &HerdrEnv, tab_id: &str) -> Option<String> {
+    let stdout = run_herdr_capture(&env.bin, &["tab".into(), "get".into(), tab_id.to_owned()])?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
+    value
+        .pointer("/result/tab/label")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The tab that owns this pane: `HERDR_TAB_ID` when herdr exported it, else
+/// read from `herdr pane get`.
+fn owning_tab_id(env: &HerdrEnv) -> Option<String> {
+    if let Some(tab_id) = &env.tab_id {
+        return Some(tab_id.clone());
+    }
     let stdout = run_herdr_capture(
         &env.bin,
         &["pane".into(), "get".into(), env.pane_id.clone()],
     )?;
     let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
-    find_tab_id(&value)
+    tab_id_from_pane_reply(&value, &env.pane_id)
+}
+
+/// Read the tab id from a `pane get` reply. The pane object at `result.pane`
+/// wins, and when it names a pane id it must be ours. Only a reply without that
+/// object falls back to the first `tab_id` found anywhere in the document.
+fn tab_id_from_pane_reply(value: &serde_json::Value, pane_id: &str) -> Option<String> {
+    if let Some(pane) = value.pointer("/result/pane") {
+        let named = ["pane_id", "id"]
+            .iter()
+            .find_map(|key| pane.get(key).and_then(serde_json::Value::as_str));
+        if named.is_some_and(|named| named != pane_id) {
+            return None;
+        }
+        if let Some(tab_id) = pane
+            .get("tab_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            return Some(tab_id.to_owned());
+        }
+    }
+    find_tab_id(value)
 }
 
 fn find_tab_id(value: &serde_json::Value) -> Option<String> {
@@ -300,35 +381,83 @@ fn find_tab_id(value: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Display form of a session name for herdr: control characters dropped and
-/// whitespace collapsed, then cut to [`MAX_LABEL_CELLS`] display cells with a
-/// trailing ellipsis. Counts Unicode display width, so wide glyphs cannot overflow.
+/// Display form of a session name for herdr: control and invisible format
+/// characters dropped and whitespace collapsed, then cut to [`MAX_LABEL_CELLS`]
+/// display cells with a trailing ellipsis. Cuts fall between grapheme clusters
+/// and each cluster counts its own display width, so emoji sequences and
+/// combining marks are never split. A name with no visible grapheme yields none.
 pub fn label_for_herdr(name: &str) -> Option<String> {
     let collapsed = name
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_invisible_format(*c))
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    if collapsed.is_empty() {
+    if !collapsed.graphemes(true).any(is_visible_grapheme) {
         return None;
     }
-    if unicode_width::UnicodeWidthStr::width(collapsed.as_str()) <= MAX_LABEL_CELLS {
-        return Some(collapsed);
+    Some(truncate_to_cells(&collapsed, MAX_LABEL_CELLS))
+}
+
+/// Cut `text` to at most `max_cells` display cells, ending in `\u{2026}` when
+/// something was removed. Cells are summed per grapheme cluster.
+pub(crate) fn truncate_to_cells(text: &str, max_cells: usize) -> String {
+    if UnicodeWidthStr::width(text) <= max_cells {
+        return text.to_owned();
     }
+    let budget = max_cells.saturating_sub(1);
     let mut out = String::new();
     let mut cells = 0;
-    for c in collapsed.chars() {
-        let width = c.width().unwrap_or(0);
-        if cells + width > MAX_LABEL_CELLS - 1 {
+    for grapheme in text.graphemes(true) {
+        let width = UnicodeWidthStr::width(grapheme);
+        if cells + width > budget {
             break;
         }
         cells += width;
-        out.push(c);
+        out.push_str(grapheme);
     }
-    out.push('\u{2026}');
-    Some(out)
+    if max_cells > 0 {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+/// Format (Cf) characters that draw nothing, except the zero-width joiners that
+/// glue emoji and some scripts together.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{200E}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+fn is_visible_grapheme(grapheme: &str) -> bool {
+    grapheme.chars().any(|c| {
+        !c.is_whitespace()
+            && c != '\u{2800}'
+            && !is_invisible_format(c)
+            && c != '\u{200C}'
+            && c != '\u{200D}'
+            && c.width().unwrap_or(0) > 0
+    })
 }
 
 /// Exit code clap-based CLIs such as herdr use for argument/usage errors.
@@ -496,29 +625,75 @@ fn run_herdr(bin: &str, args: &[String]) -> Option<ExitStatus> {
     }
 }
 
-/// Like [`run_herdr`] but returns stdout on success. stdout is drained on a
-/// separate thread so a large reply cannot fill the pipe and stall the child.
+/// Like [`run_herdr`] but returns stdout on success. At most
+/// [`MAX_CAPTURE_BYTES`] are kept, on a separate thread so a large reply cannot
+/// fill the pipe and stall the child. The whole call, including the wait for the
+/// reader, is bounded by [`COMMAND_TIMEOUT`].
 fn run_herdr_capture(bin: &str, args: &[String]) -> Option<Vec<u8>> {
-    let mut child = jcode_env::command(bin)
+    run_herdr_capture_within(bin, args, COMMAND_TIMEOUT)
+}
+
+fn run_herdr_capture_within(bin: &str, args: &[String], timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = match jcode_env::command(bin)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .env("JCODE_HOOKS_DISABLED", "1")
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    {
+        Ok(child) => child,
+        Err(error) => {
+            crate::logging::warn(&format!("herdr: failed to run {bin}: {error}"));
+            return None;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::logging::warn("herdr: capture has no stdout pipe");
+        return None;
+    };
+    let (sender, receiver) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("herdr-capture".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let mut stdout = stdout;
+            let _ = (&mut stdout).take(MAX_CAPTURE_BYTES).read_to_end(&mut buf);
+            let _ = sender.send(buf);
+            // Keep draining past the cap so herdr is never killed by SIGPIPE
+            // for talking too much. Nothing is stored.
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        });
+    if let Err(error) = spawned {
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::logging::warn(&format!("herdr: failed to start capture reader: {error}"));
+        return None;
+    }
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let buf = reader.join().unwrap_or_default();
-                return status.success().then_some(buf);
+                if !status.success() {
+                    crate::logging::info(&format!(
+                        "herdr: `{} {}` exited with {status}",
+                        bin,
+                        args.get(1).map(String::as_str).unwrap_or("")
+                    ));
+                    return None;
+                }
+                // A process that inherited stdout can keep the pipe open after
+                // herdr exits, so wait for the reader only until the deadline.
+                let left = deadline.saturating_duration_since(Instant::now());
+                return match receiver.recv_timeout(left) {
+                    Ok(buf) => Some(buf),
+                    Err(_) => {
+                        crate::logging::warn("herdr: capture reader timed out");
+                        None
+                    }
+                };
             }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -526,6 +701,7 @@ fn run_herdr_capture(bin: &str, args: &[String]) -> Option<Vec<u8>> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                crate::logging::warn("herdr: capture timed out");
                 return None;
             }
         }
@@ -560,7 +736,8 @@ mod tests {
             env(&full),
             Some(HerdrEnv {
                 bin: "/usr/bin/herdr".into(),
-                pane_id: "p1".into()
+                pane_id: "p1".into(),
+                tab_id: None,
             })
         );
         assert_eq!(env(&[]), None);
@@ -709,6 +886,12 @@ mod tests {
         assert!(a < b && b < c);
     }
 
+    /// One lock for every fake-herdr fixture. They all write the same
+    /// process-global flags (`RESUME_UNSUPPORTED`, `LABEL_UNSUPPORTED`,
+    /// `LAST_TAB_LABEL`), so separate locks would not exclude each other.
+    #[cfg(unix)]
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     /// Fake herdr for `send_report` tests. Each call is logged; any call
     /// carrying the `--` resume separator exits with `resume_exit_code`.
     /// Holds the test lock and resets [`RESUME_UNSUPPORTED`] on drop, so a
@@ -724,7 +907,6 @@ mod tests {
     impl FakeHerdr {
         fn new(resume_exit_code: i32) -> Self {
             use std::os::unix::fs::PermissionsExt;
-            static SERIAL: Mutex<()> = Mutex::new(());
             let serial = lock(&SERIAL);
             RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
@@ -747,6 +929,7 @@ mod tests {
             let env = HerdrEnv {
                 bin: bin.display().to_string(),
                 pane_id: "p1".into(),
+                tab_id: None,
             };
             Self {
                 dir,
@@ -780,13 +963,17 @@ mod tests {
     }
 
     /// Fake herdr for label tests. `--message` exits `message_exit`, so 2 mimics
-    /// herdr predating the label flag. `pane get` prints a tab id, and
-    /// `tab rename` exits `tab_rename_exit`. Every argv is logged.
+    /// herdr predating the label flag. Other `report-agent` calls exit with the
+    /// code in `report_exit` (default 0). `pane get` prints `pane.json` and
+    /// `tab get` prints `tab.json`; a missing file makes that call fail. `tab
+    /// rename` exits `tab_rename_exit` and, when it succeeds, rewrites
+    /// `tab.json` with the new label. Every argv is logged.
     #[cfg(unix)]
     impl LabelHerdr {
+        const PANE_JSON: &'static str = r#"{"result":{"pane":{"pane_id":"p1","tab_id":"tab-7"}}}"#;
+
         fn new(message_exit: i32, tab_rename_exit: i32) -> Self {
             use std::os::unix::fs::PermissionsExt;
-            static SERIAL: Mutex<()> = Mutex::new(());
             let serial = lock(&SERIAL);
             RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
             LABEL_UNSUPPORTED.store(false, Ordering::Relaxed);
@@ -798,27 +985,56 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             let bin = dir.join("herdr");
-            std::fs::write(
-                &bin,
-                format!(
-                    "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls.log\"\n\
-                     case \"$*\" in\n\
-                     *--message*) exit {message_exit} ;;\n\
-                     pane\\ get*) echo '{{\"result\":{{\"pane\":{{\"tab_id\":\"tab-7\"}}}}}}' ;;\n\
-                     tab\\ rename*) exit {tab_rename_exit} ;;\n\
-                     esac\nexit 0\n"
-                ),
-            )
-            .unwrap();
+            let script = r#"#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/calls.log"
+case "$*" in
+*--message*) exit MESSAGE_EXIT ;;
+pane\ report-agent*) exit "$(cat "$d/report_exit" 2>/dev/null || echo 0)" ;;
+pane\ get*) cat "$d/pane.json" 2>/dev/null || exit 1 ;;
+tab\ get*) cat "$d/tab.json" 2>/dev/null || exit 1 ;;
+tab\ rename*)
+  if [ TAB_RENAME_EXIT -eq 0 ]; then
+    shift 3
+    printf '{"result":{"tab":{"label":"%s"}}}' "$*" > "$d/tab.json"
+  fi
+  exit TAB_RENAME_EXIT ;;
+esac
+exit 0
+"#
+            .replace("MESSAGE_EXIT", &message_exit.to_string())
+            .replace("TAB_RENAME_EXIT", &tab_rename_exit.to_string());
+            std::fs::write(&bin, script).unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let env = HerdrEnv {
-                bin: bin.display().to_string(),
-                pane_id: "p1".into(),
-            };
-            Self {
+            let herdr = Self {
                 dir,
-                env,
+                env: HerdrEnv {
+                    bin: bin.display().to_string(),
+                    pane_id: "p1".into(),
+                    tab_id: None,
+                },
                 _serial: serial,
+            };
+            herdr.write("pane.json", Self::PANE_JSON);
+            // herdr's default tab label is its number.
+            herdr.set_tab_label(Some("7"));
+            herdr
+        }
+
+        fn write(&self, name: &str, content: &str) {
+            std::fs::write(self.dir.join(name), content).unwrap();
+        }
+
+        /// The label `tab get` reports. `None` makes `tab get` fail.
+        fn set_tab_label(&self, label: Option<&str>) {
+            match label {
+                Some(label) => self.write(
+                    "tab.json",
+                    &format!(r#"{{"result":{{"tab":{{"label":"{label}"}}}}}}"#),
+                ),
+                None => {
+                    let _ = std::fs::remove_file(self.dir.join("tab.json"));
+                }
             }
         }
 
@@ -828,6 +1044,13 @@ mod tests {
                 .lines()
                 .map(str::to_owned)
                 .collect()
+        }
+
+        fn count(&self, prefix: &str) -> usize {
+            self.calls()
+                .iter()
+                .filter(|c| c.starts_with(prefix))
+                .count()
         }
     }
 
@@ -853,9 +1076,17 @@ mod tests {
 
     #[test]
     fn report_args_carry_label_as_message_before_seq() {
-        let report = labelled_report("otter notes");
+        let report = StateReport {
+            state: AgentState::Idle,
+            session_id: Some("session_fox_1".into()),
+            label: Some("otter notes".into()),
+            resume_argv: resume_argv_for_session("session_fox_1", |_| None),
+        };
         let args = report_args("p1", &report, 5);
-        let at = args.iter().position(|a| a == "--message").expect("--message");
+        let at = args
+            .iter()
+            .position(|a| a == "--message")
+            .expect("--message");
         assert_eq!(args[at + 1], "otter notes");
         assert!(at < args.iter().position(|a| a == "--seq").unwrap());
         assert!(args.contains(&"session_fox_1".to_string()));
@@ -874,14 +1105,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn label_is_sent_and_tab_is_renamed_to_session_name() {
+    fn label_is_sent_and_numeric_tab_is_renamed_to_session_name() {
         let herdr = LabelHerdr::new(0, 0);
         send_report(&herdr.env, labelled_report("otter notes"));
         let calls = herdr.calls();
-        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls.len(), 4, "{calls:?}");
         assert!(calls[0].contains("--message otter notes"), "{calls:?}");
         assert!(calls[1].starts_with("pane get p1"), "{calls:?}");
-        assert_eq!(calls[2], "tab rename tab-7 otter notes");
+        assert_eq!(calls[2], "tab get tab-7");
+        assert_eq!(calls[3], "tab rename tab-7 otter notes");
     }
 
     #[cfg(unix)]
@@ -894,11 +1126,52 @@ mod tests {
         // Attempt with label, retry without it, then tab projection.
         assert!(calls[0].contains("--message"), "{calls:?}");
         assert!(!calls[1].contains("--message"), "{calls:?}");
-        assert!(calls[1].contains("--agent-session-id session_fox_1"), "{calls:?}");
-        assert!(calls[1].contains(" -- jcode --resume session_fox_1"), "{calls:?}");
+        assert!(
+            calls[1].contains("--agent-session-id session_fox_1"),
+            "{calls:?}"
+        );
+        assert!(
+            calls[1].contains(" -- jcode --resume session_fox_1"),
+            "{calls:?}"
+        );
         // Remembered: later reports never send the label again.
+        let before = herdr.calls().len();
         send_report(&herdr.env, labelled_report("otter notes"));
-        assert!(!herdr.calls()[3].contains("--message"));
+        assert!(!herdr.calls()[before].contains("--message"));
+    }
+
+    /// The tab rename does not use `--message`, so it keeps working after herdr
+    /// rejected the flag once.
+    #[cfg(unix)]
+    #[test]
+    fn tab_rename_survives_label_downgrade() {
+        let herdr = LabelHerdr::new(USAGE_ERROR_EXIT_CODE, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert!(LABEL_UNSUPPORTED.load(Ordering::Relaxed));
+        send_report(&herdr.env, labelled_report("otter renamed"));
+        assert_eq!(herdr.count("tab rename"), 2, "{:?}", herdr.calls());
+        assert_eq!(
+            herdr.calls().last().map(String::as_str),
+            Some("tab rename tab-7 otter renamed")
+        );
+    }
+
+    /// A usage error on the label followed by an ordinary failure of the retry
+    /// is not proof that the flag is unsupported.
+    #[cfg(unix)]
+    #[test]
+    fn label_usage_error_then_other_failure_keeps_label_enabled() {
+        let herdr = LabelHerdr::new(USAGE_ERROR_EXIT_CODE, 0);
+        herdr.write("report_exit", "1");
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert!(!LABEL_UNSUPPORTED.load(Ordering::Relaxed));
+        let calls = herdr.calls();
+        assert!(calls[0].contains("--message"), "{calls:?}");
+        assert!(!calls[1].contains("--message"), "{calls:?}");
+        // Still tries the label on the next report.
+        let before = herdr.calls().len();
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert!(herdr.calls()[before].contains("--message"));
     }
 
     #[cfg(unix)]
@@ -913,12 +1186,11 @@ mod tests {
         );
         assert!(!LABEL_UNSUPPORTED.load(Ordering::Relaxed));
         send_report(&herdr.env, labelled_report("otter notes"));
-        let renames = herdr
-            .calls()
-            .iter()
-            .filter(|c| c.starts_with("tab rename"))
-            .count();
-        assert_eq!(renames, 2, "failure retried on the next report");
+        assert_eq!(
+            herdr.count("tab rename"),
+            2,
+            "failure retried on the next report"
+        );
     }
 
     #[cfg(unix)]
@@ -927,23 +1199,213 @@ mod tests {
         let herdr = LabelHerdr::new(0, 0);
         send_report(&herdr.env, labelled_report("otter notes"));
         send_report(&herdr.env, labelled_report("otter notes"));
-        let renames = herdr
-            .calls()
-            .iter()
-            .filter(|c| c.starts_with("tab rename"))
-            .count();
-        assert_eq!(renames, 1);
+        assert_eq!(herdr.count("tab rename"), 1);
+        assert_eq!(herdr.count("tab get"), 1, "no lookup once applied");
     }
 
-    /// Rename while idle: same state and session, new label. Exactly one new
-    /// report carries the new label, and the tab is renamed once more.
+    #[cfg(unix)]
+    #[test]
+    fn tab_with_own_previous_label_is_renamed() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        send_report(&herdr.env, labelled_report("otter renamed"));
+        assert_eq!(herdr.count("tab rename"), 2, "{:?}", herdr.calls());
+        assert_eq!(*lock(&LAST_TAB_LABEL), Some("otter renamed".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hand_set_tab_label_is_never_overwritten() {
+        let herdr = LabelHerdr::new(0, 0);
+        herdr.set_tab_label(Some("prod-deploy"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        send_report(&herdr.env, labelled_report("otter renamed"));
+        assert_eq!(herdr.count("tab rename"), 0, "{:?}", herdr.calls());
+        assert_eq!(*lock(&LAST_TAB_LABEL), None);
+        // The pane report itself still carries the label.
+        assert!(herdr.calls()[0].contains("--message otter notes"));
+    }
+
+    /// Another tool took over the tab after we labelled it: leave it alone.
+    #[cfg(unix)]
+    #[test]
+    fn tab_relabelled_by_someone_else_after_ours_is_left_alone() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        herdr.set_tab_label(Some("prod-deploy"));
+        send_report(&herdr.env, labelled_report("otter renamed"));
+        assert_eq!(herdr.count("tab rename"), 1, "{:?}", herdr.calls());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tab_that_already_shows_the_label_is_not_renamed() {
+        let herdr = LabelHerdr::new(0, 0);
+        herdr.set_tab_label(Some("otter notes"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("tab rename"), 0);
+        assert_eq!(*lock(&LAST_TAB_LABEL), Some("otter notes".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tab_get_failure_skips_the_rename_and_retries_later() {
+        let herdr = LabelHerdr::new(0, 0);
+        herdr.set_tab_label(None);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("tab get"), 1);
+        assert_eq!(herdr.count("tab rename"), 0, "{:?}", herdr.calls());
+        assert_eq!(*lock(&LAST_TAB_LABEL), None);
+        herdr.set_tab_label(Some("7"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("tab rename"), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pane_get_failure_or_non_json_skips_the_rename() {
+        let herdr = LabelHerdr::new(0, 0);
+        let _ = std::fs::remove_file(herdr.dir.join("pane.json"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("pane get"), 1);
+        assert_eq!(herdr.count("tab get"), 0);
+        assert_eq!(herdr.count("tab rename"), 0);
+
+        herdr.write("pane.json", "this is not json");
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("pane get"), 2);
+        assert_eq!(herdr.count("tab get"), 0);
+        assert_eq!(herdr.count("tab rename"), 0);
+
+        herdr.write(
+            "pane.json",
+            r#"{"result":{"pane":{"pane_id":"other","tab_id":"tab-9"}}}"#,
+        );
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(
+            herdr.count("tab get"),
+            0,
+            "another pane's tab is never used"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exported_tab_id_skips_the_pane_lookup() {
+        let mut herdr = LabelHerdr::new(0, 0);
+        herdr.env.tab_id = Some("tab-env".into());
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("pane get"), 0, "{:?}", herdr.calls());
+        assert_eq!(herdr.count("tab get tab-env"), 1);
+        assert_eq!(
+            herdr.calls().last().map(String::as_str),
+            Some("tab rename tab-env otter notes")
+        );
+    }
+
+    /// A reporter without a worker thread, so a test drives each queued report
+    /// by hand through the same dedup path `sync()` uses.
+    #[cfg(unix)]
+    fn manual_reporter(env: HerdrEnv) -> Reporter {
+        Reporter {
+            env,
+            slot: Arc::new((Mutex::new(Slot::default()), Condvar::new())),
+            last_submitted: Mutex::new(None),
+        }
+    }
+
+    #[cfg(unix)]
+    fn take_pending(reporter: &Reporter) -> Option<StateReport> {
+        match lock(&reporter.slot.0).pending.take() {
+            Some(Job::Report(report)) => Some(report),
+            None => None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_drops_an_unchanged_report_and_sends_a_changed_label() {
+        let herdr = LabelHerdr::new(0, 0);
+        let reporter = manual_reporter(herdr.env.clone());
+        submit(
+            &reporter,
+            AgentState::Idle,
+            Some("session_fox_1"),
+            Some("otter"),
+        );
+        assert!(take_pending(&reporter).is_some(), "first report is queued");
+        submit(
+            &reporter,
+            AgentState::Idle,
+            Some("session_fox_1"),
+            Some("otter"),
+        );
+        assert!(
+            take_pending(&reporter).is_none(),
+            "same label sends 0 reports"
+        );
+        submit(
+            &reporter,
+            AgentState::Idle,
+            Some("session_fox_1"),
+            Some("otter notes"),
+        );
+        let report = take_pending(&reporter).expect("changed label sends 1 report");
+        assert_eq!(report.label.as_deref(), Some("otter notes"));
+        assert!(take_pending(&reporter).is_none());
+        // Dropping the label is a change too.
+        submit(&reporter, AgentState::Idle, Some("session_fox_1"), None);
+        assert_eq!(take_pending(&reporter).map(|r| r.label), Some(None));
+    }
+
+    /// Only the latest pending report is kept when several arrive before the
+    /// worker runs.
+    #[cfg(unix)]
+    #[test]
+    fn sync_keeps_only_the_latest_pending_report() {
+        let herdr = LabelHerdr::new(0, 0);
+        let reporter = manual_reporter(herdr.env.clone());
+        submit(
+            &reporter,
+            AgentState::Idle,
+            Some("session_fox_1"),
+            Some("a"),
+        );
+        submit(
+            &reporter,
+            AgentState::Idle,
+            Some("session_fox_1"),
+            Some("b"),
+        );
+        assert_eq!(
+            take_pending(&reporter).and_then(|r| r.label),
+            Some("b".into())
+        );
+    }
+
+    /// Rename while idle: same state and session, new label. Going through the
+    /// dedup path queues exactly one new report, which carries the new label,
+    /// and the tab is renamed once per label.
     #[cfg(unix)]
     #[test]
     fn idle_rename_emits_one_report_with_new_label() {
         let herdr = LabelHerdr::new(0, 0);
-        send_report(&herdr.env, labelled_report("otter notes"));
+        let reporter = manual_reporter(herdr.env.clone());
+        let drive = |label: &str| {
+            submit(
+                &reporter,
+                AgentState::Idle,
+                Some("session_fox_1"),
+                Some(label),
+            );
+            if let Some(report) = take_pending(&reporter) {
+                send_report(&reporter.env, report);
+            }
+        };
+        drive("otter notes");
+        drive("otter notes");
         let before = herdr.calls().len();
-        send_report(&herdr.env, labelled_report("otter renamed"));
+        drive("otter renamed");
         let calls = herdr.calls();
         let new_reports: Vec<&String> = calls[before..]
             .iter()
@@ -954,22 +1416,126 @@ mod tests {
             new_reports[0].contains("--message otter renamed"),
             "report carries the new label: {calls:?}"
         );
-        let renames: Vec<&String> = calls
-            .iter()
-            .filter(|c| c.starts_with("tab rename"))
-            .collect();
-        assert_eq!(renames.len(), 2, "tab renamed once per label: {calls:?}");
+        assert_eq!(
+            herdr.count("tab rename"),
+            2,
+            "tab renamed once per label: {calls:?}"
+        );
+    }
+
+    fn cells(text: &str) -> usize {
+        UnicodeWidthStr::width(text)
     }
 
     #[test]
     fn label_for_herdr_truncates_by_display_cells() {
-        assert_eq!(label_for_herdr("  otter\n  notes "), Some("otter notes".into()));
+        assert_eq!(
+            label_for_herdr("  otter\n  notes "),
+            Some("otter notes".into())
+        );
         assert_eq!(label_for_herdr(" \t "), None);
         // Wide CJK glyphs are two cells each; the result must fit MAX_LABEL_CELLS.
         let wide = "漢".repeat(60);
         let cut = label_for_herdr(&wide).unwrap();
-        assert!(unicode_width::UnicodeWidthStr::width(cut.as_str()) <= MAX_LABEL_CELLS);
+        assert!(
+            cells(&cut) <= MAX_LABEL_CELLS,
+            "{cut:?} is {} cells",
+            cells(&cut)
+        );
         assert!(cut.ends_with('\u{2026}'));
+        // 19 wide glyphs = 38 cells + ellipsis = 39.
+        assert_eq!(cut.chars().count(), 20);
+    }
+
+    #[test]
+    fn label_for_herdr_short_names_pass_through_unchanged() {
+        let exact = "a".repeat(MAX_LABEL_CELLS);
+        assert_eq!(label_for_herdr(&exact), Some(exact));
+        let over = "a".repeat(MAX_LABEL_CELLS + 1);
+        let cut = label_for_herdr(&over).unwrap();
+        assert_eq!(cells(&cut), MAX_LABEL_CELLS);
+        assert!(cut.ends_with('\u{2026}'));
+    }
+
+    /// `❤️` is U+2764 U+FE0F: two cells as a cluster, but one plus zero when
+    /// the chars are summed. The cut must use the cluster width.
+    #[test]
+    fn label_for_herdr_counts_vs16_emoji_by_cluster_width() {
+        let hearts = "\u{2764}\u{FE0F}".repeat(60);
+        let cut = label_for_herdr(&hearts).unwrap();
+        assert!(
+            cells(&cut) <= MAX_LABEL_CELLS,
+            "{cut:?} is {} cells",
+            cells(&cut)
+        );
+        assert!(cut.ends_with('\u{2026}'));
+        let body = cut.trim_end_matches('\u{2026}');
+        assert!(!body.is_empty());
+        assert_eq!(body.chars().count() % 2, 0, "no heart lost its VS16");
+        assert!(body.chars().all(|c| c == '\u{2764}' || c == '\u{FE0F}'));
+    }
+
+    #[test]
+    fn label_for_herdr_never_cuts_inside_a_zwj_sequence() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        let text = family.repeat(20);
+        let cut = label_for_herdr(&text).unwrap();
+        assert!(
+            cells(&cut) <= MAX_LABEL_CELLS,
+            "{cut:?} is {} cells",
+            cells(&cut)
+        );
+        let body = cut.trim_end_matches('\u{2026}');
+        assert!(!body.is_empty());
+        assert!(
+            !body.ends_with('\u{200D}'),
+            "dangling joiner before the ellipsis"
+        );
+        assert_eq!(body.matches(family).count() * family.len(), body.len());
+    }
+
+    #[test]
+    fn label_for_herdr_keeps_combining_marks_with_their_base() {
+        // "e" + combining acute is one cluster of one cell.
+        let text = "e\u{0301}".repeat(60);
+        let cut = label_for_herdr(&text).unwrap();
+        assert!(cells(&cut) <= MAX_LABEL_CELLS);
+        let body = cut.trim_end_matches('\u{2026}');
+        assert_eq!(
+            body.chars().count() % 2,
+            0,
+            "a mark was split from its base"
+        );
+        assert!(body.starts_with("e\u{0301}"));
+        // A name that fits keeps its marks untouched.
+        assert_eq!(label_for_herdr("cafe\u{0301}"), Some("cafe\u{0301}".into()));
+    }
+
+    #[test]
+    fn label_for_herdr_rejects_invisible_only_names() {
+        for name in [
+            "\u{200B}",
+            "\u{200B}\u{200B} \u{FEFF}",
+            "\u{202E}\u{2066}",
+            "\u{2800}",
+            "\u{200D}",
+            "\u{0301}",
+        ] {
+            assert_eq!(label_for_herdr(name), None, "{name:?}");
+        }
+        // Invisible characters around real text are dropped, not the text.
+        assert_eq!(
+            label_for_herdr("\u{200B}ot\u{202E}ter\u{FEFF}"),
+            Some("otter".into())
+        );
+    }
+
+    #[test]
+    fn truncate_to_cells_edge_widths() {
+        assert_eq!(truncate_to_cells("abc", 0), "");
+        assert_eq!(truncate_to_cells("abcdef", 1), "\u{2026}");
+        assert_eq!(truncate_to_cells("abcdef", 4), "abc\u{2026}");
+        assert_eq!(truncate_to_cells("abc", 3), "abc");
     }
 
     #[test]
@@ -978,6 +1544,145 @@ mod tests {
             serde_json::from_str(r#"{"result":{"pane":{"tab_id":"tab-9"}}}"#).unwrap();
         assert_eq!(find_tab_id(&value), Some("tab-9".into()));
         assert_eq!(find_tab_id(&serde_json::json!({"result": {}})), None);
+    }
+
+    #[test]
+    fn tab_id_comes_from_the_pane_object_not_a_sibling() {
+        // `context` sorts before `pane`, so a depth-first search would pick it.
+        let value = serde_json::json!({
+            "result": {
+                "context": {"tab_id": "wrong"},
+                "pane": {"pane_id": "p1", "tab_id": "right"}
+            }
+        });
+        assert_eq!(tab_id_from_pane_reply(&value, "p1"), Some("right".into()));
+        assert_eq!(
+            tab_id_from_pane_reply(&value, "p2"),
+            None,
+            "someone else's pane"
+        );
+        let real = serde_json::json!({"result": {"pane": {"id": "p1", "tab_id": "t"}}});
+        assert_eq!(tab_id_from_pane_reply(&real, "p1"), Some("t".into()));
+        // No pane id named: the pane object is still trusted.
+        let unnamed = serde_json::json!({"result": {"pane": {"tab_id": "t2"}}});
+        assert_eq!(tab_id_from_pane_reply(&unnamed, "p1"), Some("t2".into()));
+        // No `result.pane` at all: recursive search is the last resort.
+        let odd = serde_json::json!({"data": {"tab_id": "t3"}});
+        assert_eq!(tab_id_from_pane_reply(&odd, "p1"), Some("t3".into()));
+    }
+
+    #[test]
+    fn tab_id_is_read_from_the_environment_when_exported() {
+        let map: std::collections::HashMap<&str, &str> = [
+            ("HERDR_ENV", "1"),
+            ("HERDR_PANE_ID", "p1"),
+            ("HERDR_BIN_PATH", "/usr/bin/herdr"),
+            ("HERDR_SOCKET_PATH", "/tmp/herdr.sock"),
+            ("HERDR_TAB_ID", "wAN:t3"),
+        ]
+        .into_iter()
+        .collect();
+        let env = HerdrEnv::from_lookup(|key| map.get(key).map(|v| v.to_string())).unwrap();
+        assert_eq!(env.tab_id.as_deref(), Some("wAN:t3"));
+    }
+
+    #[test]
+    fn default_tab_labels_are_all_digits() {
+        assert!(is_default_tab_label("4"));
+        assert!(is_default_tab_label("51"));
+        assert!(!is_default_tab_label(""));
+        assert!(!is_default_tab_label("4a"));
+        assert!(!is_default_tab_label("prod-deploy"));
+    }
+
+    /// A fake whose script is `body`, run with its own directory as `$d`.
+    #[cfg(unix)]
+    fn script_herdr(body: &str) -> (std::path::PathBuf, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "jcode-herdr-script-{}-{}",
+            std::process::id(),
+            next_seq()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("herdr");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{body}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin.display().to_string();
+        (dir, bin)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_returns_stdout_of_a_successful_call() {
+        let (dir, bin) = script_herdr("echo '{\"ok\":true}'");
+        let out = run_herdr_capture(&bin, &["pane".into(), "get".into(), "p1".into()]);
+        assert_eq!(out.as_deref(), Some(b"{\"ok\":true}\n".as_slice()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_of_a_failing_call_is_none() {
+        let (dir, bin) = script_herdr("echo partial; exit 1");
+        assert_eq!(
+            run_herdr_capture(&bin, &["pane".into(), "get".into()]),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_reads_at_most_the_byte_cap() {
+        let (dir, bin) = script_herdr("head -c 300000 /dev/zero");
+        let out = run_herdr_capture(&bin, &["pane".into(), "get".into()]).expect("exits 0");
+        assert_eq!(out.len() as u64, MAX_CAPTURE_BYTES);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A herdr that hangs is killed at the deadline and reaped, not left as a
+    /// zombie or a running process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn capture_times_out_and_reaps_a_hanging_child() {
+        let (dir, bin) = script_herdr("echo $$ > \"$d/pid\"\nexec sleep 30");
+        let started = Instant::now();
+        let out = run_herdr_capture_within(
+            &bin,
+            &["pane".into(), "get".into()],
+            Duration::from_millis(300),
+        );
+        assert_eq!(out, None);
+        assert!(started.elapsed() < Duration::from_secs(5), "bounded wait");
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        assert!(
+            !std::path::Path::new(&format!("/proc/{}", pid.trim())).exists(),
+            "child {} was killed and reaped",
+            pid.trim()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// herdr exits but a process it forked keeps stdout open. The call must
+    /// still return at the deadline instead of waiting for EOF forever.
+    #[cfg(unix)]
+    #[test]
+    fn capture_does_not_hang_when_a_grandchild_holds_stdout() {
+        let (dir, bin) = script_herdr("sleep 5 &\necho partial");
+        let started = Instant::now();
+        let out = run_herdr_capture_within(
+            &bin,
+            &["pane".into(), "get".into()],
+            Duration::from_millis(400),
+        );
+        assert_eq!(out, None);
+        assert!(started.elapsed() < Duration::from_secs(4), "bounded wait");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

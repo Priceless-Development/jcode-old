@@ -94,9 +94,14 @@ impl App {
         } else {
             &self.session.id
         };
-        let session_name = crate::id::extract_session_name(session_id)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| session_id.to_string());
+        // Same resolver as the header and herdr label, so a legacy numeric id
+        // seeds the icon and label from the id, not its timestamp segment.
+        let short_name = (session_id == self.session.id)
+            .then_some(self.session.short_name.as_deref())
+            .flatten();
+        let session_name = crate::process_title::resolve_session_name(short_name, session_id)
+            .unwrap_or(session_id)
+            .to_string();
         let session_icon = crate::id::session_icon(&session_name);
         // Keep the live terminal title aligned with /resume: an explicit rename
         // wins, then the model's current todo/goal title, then the generated title.

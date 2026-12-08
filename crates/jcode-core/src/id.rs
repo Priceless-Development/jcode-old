@@ -526,7 +526,11 @@ mod tests {
             probed.insert(index);
             cursor.fetch_add(len - 1, Ordering::Relaxed);
         });
-        assert_eq!(probed, HashSet::from([0]), "cursor loop must never see the free slot");
+        assert_eq!(
+            probed,
+            HashSet::from([0]),
+            "cursor loop must never see the free slot"
+        );
         assert_eq!(name, free, "fallback scan must find the free identity");
     }
 

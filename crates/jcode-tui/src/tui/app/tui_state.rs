@@ -991,23 +991,11 @@ impl crate::tui::TuiState for App {
     }
 
     fn session_display_name(&self) -> Option<String> {
-        if self.is_remote {
-            self.remote_session_id
-                .as_ref()
-                .or(self.resume_session_id.as_ref())
-                .and_then(|id| crate::process_title::resolve_session_name(None, id))
-                .map(|s| s.to_string())
-        } else {
-            // Local keeps its raw-id fallback: a legacy id with no name still shows the id.
-            Some(
-                crate::process_title::resolve_session_name(
-                    self.session.short_name.as_deref(),
-                    &self.session.id,
-                )
-                .unwrap_or(&self.session.id)
-                .to_string(),
-            )
-        }
+        // Local and remote share one rule: the resolved name, else the raw id.
+        // A legacy numeric id has no name, so the id is shown without
+        // presenting its timestamp segment as a name.
+        self.resolved_session_name()
+            .map(|(id, name)| name.unwrap_or(id).to_string())
     }
 
     fn server_display_name(&self) -> Option<String> {

@@ -181,32 +181,40 @@ fn to_sink_kind(state: SinkState) -> jcode_app_core::server::StatusSinkState {
 }
 
 impl App {
-    /// Tell herdr (when running in a herdr pane) whether this client is
-    /// working or idle and which session to resume. Tick-safe: unchanged
-    /// state is a cheap comparison and reports are sent off-thread.
+    /// The session id shown to the user and the name resolved for it. The
+    /// stored short name applies only when it belongs to that id (a remote
+    /// client's local `session` can be a placeholder). `None` without an id.
+    /// The name is `None` for a legacy numeric id.
+    pub(super) fn resolved_session_name(&self) -> Option<(&str, Option<&str>)> {
+        let id = if self.is_remote {
+            self.remote_session_id
+                .as_deref()
+                .or(self.resume_session_id.as_deref())?
+        } else {
+            self.session.id.as_str()
+        };
+        let short_name = (self.session.id == id)
+            .then_some(self.session.short_name.as_deref())
+            .flatten();
+        Some((
+            id,
+            crate::process_title::resolve_session_name(short_name, id),
+        ))
+    }
+
     /// Display label for herdr: the `/rename` title, else the session's name from
     /// the shared resolver. A legacy id with no name yields no label, so herdr
     /// keeps its default instead of showing the numeric id segment.
-    fn herdr_session_label(&self) -> Option<String> {
+    pub(super) fn herdr_session_label(&self) -> Option<String> {
         let custom = self
             .session
             .custom_title
             .as_deref()
             .map(str::trim)
             .filter(|title| !title.is_empty());
-        let name = if self.is_remote {
-            let id = self
-                .remote_session_id
-                .as_deref()
-                .or(self.resume_session_id.as_deref())?;
-            custom.or_else(|| crate::process_title::resolve_session_name(None, id))
-        } else {
-            custom.or_else(|| {
-                crate::process_title::resolve_session_name(
-                    self.session.short_name.as_deref(),
-                    &self.session.id,
-                )
-            })
+        let name = match custom {
+            Some(custom) => Some(custom),
+            None => self.resolved_session_name()?.1,
         };
         name.and_then(crate::tui::herdr::label_for_herdr)
     }
@@ -227,7 +235,9 @@ impl App {
             crate::tui::herdr::AgentState::Idle
         };
         let status = &crate::config::config().status;
-        if herdr_cli_enabled(status) {
+        // `active()` first: building the label allocates, and this runs every
+        // frame, so outside herdr nothing may be built.
+        if herdr_cli_enabled(status) && crate::tui::herdr::active() {
             let session_id = self.active_client_session_id();
             let label = self.herdr_session_label();
             crate::tui::herdr::sync(herdr_state, session_id, label.as_deref());
@@ -306,6 +316,52 @@ impl App {
 mod tests {
     use super::*;
     use crate::message::ToolCall;
+
+    /// `/rename` title beats the short name, which beats the name parsed from
+    /// the id. A legacy numeric id has no name, so no label (herdr keeps its own).
+    #[test]
+    fn herdr_session_label_precedence() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.is_remote = false;
+        app.session.id = "session_otter_1".into();
+        app.session.short_name = Some("badger".into());
+        app.session.custom_title = Some("  Release notes  ".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("Release notes"));
+
+        app.session.custom_title = Some("   ".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("badger"));
+        app.session.custom_title = None;
+        assert_eq!(app.herdr_session_label().as_deref(), Some("badger"));
+
+        app.session.short_name = None;
+        assert_eq!(app.herdr_session_label().as_deref(), Some("otter"));
+
+        // Legacy numeric id: no name, so no label.
+        app.session.id = "session_1234567890_9876543210".into();
+        assert_eq!(app.herdr_session_label(), None);
+        // A rename still labels it.
+        app.session.custom_title = Some("Mine".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn herdr_session_label_remote_uses_the_remote_session_id() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.is_remote = true;
+        app.session.id = "session_local_1".into();
+        app.session.short_name = Some("local".into());
+        app.remote_session_id = Some("session_otter_9".into());
+        // The local session is a different id, so its short name is not ours.
+        assert_eq!(app.herdr_session_label().as_deref(), Some("otter"));
+        // Late id: nothing known yet means no label, not a panic.
+        app.remote_session_id = None;
+        app.resume_session_id = None;
+        assert_eq!(app.herdr_session_label(), None);
+        app.resume_session_id = Some("session_fox_2".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("fox"));
+        app.remote_session_id = Some("session_1234567890_1".into());
+        assert_eq!(app.herdr_session_label(), None);
+    }
 
     mod status_event {
         use super::super::*;
