@@ -22,4 +22,4 @@ Depends on 2.
 ## 6. Acceptance
 - [x] 6.1 `justrust check -p jcode`, then `justrust test -p jcode-core -p jcode-base -p jcode-tui` filtered to session, process_title, herdr, terminal_title, id. All pass.
 - [x] 6.2 `selfdev build-reload`; in a real herdr pane confirm the label shows and updates on `/rename`. Verify by `herdr pane get` readback.
-- [ ] 6.3 `openspec validate improve-session-name-projection --strict` passes; commit with the configured Git identity and push to the current branch.
+- [x] 6.3 `openspec validate improve-session-name-projection --strict` passes; commit with the configured Git identity and push to the current branch.

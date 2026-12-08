@@ -61,3 +61,7 @@
 - N2: a herdr older than 0.9.2 that accepts `--message` costs three spawns on the first report and sends that report without the label. The result is correct, the order is wasteful.
 - N3: `--message` has no visible effect in herdr 0.9.5 (probe above). It is kept as a harmless projection of the label for herdr versions that render it. The tab rename is what is visible today.
 - N5: after `/rename --clear` on a legacy id there is no label, so the tab keeps the last custom name. The rename cache is also not keyed to the tab, so a pane moved to another tab is not renamed again until the label changes.
+
+## Acceptance run after review fixes (2026-12-08)
+- Rebuilt `--profile selfdev` at the review-fix commit and ran it in two scratch herdr tabs it created and closed, with isolated home and socket.
+- Tab labelled `77` became the session name. A tab labelled `hand-set-name` kept its label. An idle `/rename Otter notes` then moved the first tab to `Otter notes`.
