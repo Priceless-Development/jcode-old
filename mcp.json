@@ -12,7 +12,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "BEEPER_API_KEY=$(op read 'op://JCode CLI/BEEPER_API_KEY/credential') || exit; export BEEPER_API_KEY; exec npx -y mcp-remote https://macbook.tail296462.ts.net:23373/v0/mcp --header 'Authorization: Bearer ${BEEPER_API_KEY}'"
+        "BEEPER_API_KEY=$(op read 'op://JCode CLI/BEEPER_API_KEY/credential') || exit; export BEEPER_API_KEY; exec npx -y mcp-remote https://beeper-mcp.leonardoacosta.dev/v0/mcp --header 'Authorization: Bearer ${BEEPER_API_KEY}'"
       ],
       "timeout_secs": 120
     },
@@ -43,16 +43,6 @@
       ],
       "timeout_secs": 120
     },
-    "Firecrawl": {
-      "command": "brown-mcp-remote",
-      "args": [
-        "FIRECRAWL_API_KEY",
-        "Authorization",
-        "Bearer",
-        "https://mcp.firecrawl.dev/v2/mcp"
-      ],
-      "timeout_secs": 120
-    },
     "GitHub": {
       "command": "sh",
       "args": [
@@ -68,15 +58,6 @@
       ],
       "timeout_secs": 120
     },
-    "Gmail": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://homelab.tail296462.ts.net:8790/gmail/mcp"
-      ],
-      "timeout_secs": 120
-    },
     "Graft": {
       "command": "graft",
       "args": [
@@ -85,13 +66,11 @@
       "shared": true
     },
     "Hindsight": {
-      "command": "brown-mcp-remote",
-      "args": [
-        "HINDSIGHT_MCP_TOKEN",
-        "Authorization",
-        "Bearer",
-        "https://hindsight.leonardoacosta.dev:18443/mcp/leonardo/"
-      ],
+      "type": "http",
+      "url": "https://hindsight-mcp.leonardoacosta.dev/mcp/leonardo/",
+      "headers": {
+        "Authorization": "Bearer ${HINDSIGHT_MCP_TOKEN}"
+      },
       "timeout_secs": 120
     },
     "Inspo": {
@@ -104,12 +83,11 @@
       "timeout_secs": 120
     },
     "Jev": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://homelab.tail296462.ts.net:8790/jev/mcp"
-      ],
+      "type": "http",
+      "url": "https://jev-mcp.leonardoacosta.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer ${JEV_API_KEY}"
+      },
       "timeout_secs": 120
     },
     "Linear": {
@@ -172,11 +150,6 @@
       "command": "/usr/bin/1password-mcp",
       "timeout_secs": 300
     },
-    "Rea": {
-      "command": "/home/nyaptor/.local/bin/mcp-rea",
-      "args": [],
-      "timeout_secs": 120
-    },
     "Resend": {
       "command": "mcp-remote-homelab",
       "args": [
@@ -222,12 +195,21 @@
       "timeout_secs": 120
     },
     "Grafana": {
-      "command": "brown-mcp-remote",
+      "command": "/home/nyaptor/.local/bin/brown-mcp-remote",
       "args": [
         "MCP_GRAFANA_SERVER_TOKEN",
         "Authorization",
         "Bearer",
-        "https://grafana.mcp.leonardoacosta.dev/mcp"
+        "https://grafana-mcp.leonardoacosta.dev/mcp"
+      ],
+      "timeout_secs": 120
+    },
+    "Rea": {
+      "command": "/home/nyaptor/.local/share/mise/installs/node/25.0.0/bin/npx",
+      "args": [
+        "-y",
+        "rea-agents@6.5.0",
+        "mcp"
       ],
       "timeout_secs": 120
     }
