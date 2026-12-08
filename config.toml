@@ -239,11 +239,10 @@ swarm_model = "omni:claude-sonnet-5.5"
 swarm_model_selection = true
 swarm_model_allowlist = [
     "omni:claude-sonnet-5.5",
+    "omni:claude-opus-5.5",
     "omni:claude-haiku-5.5",
     "omni:gpt-6-luna",
-    "omni:DeepSeek-V4.1-Flash",
-    "azure-foundry:FW-DeepSeek-V4.1-Flash-1017",
-    "omni:qwen3.5-35b",
+    "omni:DeepSeek-V4.1-Flash-1017",
     "omni:qwen4-35b",
 ]
 swarm_effort = "high"
