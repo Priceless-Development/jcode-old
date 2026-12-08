@@ -184,6 +184,36 @@ impl App {
     /// Tell herdr (when running in a herdr pane) whether this client is
     /// working or idle and which session to resume. Tick-safe: unchanged
     /// state is a cheap comparison and reports are sent off-thread.
+    /// Display label for herdr: the `/rename` title, else the session's name from
+    /// the shared resolver. A legacy id with no name yields no label, so herdr
+    /// keeps its default instead of showing the numeric id segment.
+    fn herdr_session_label(&self) -> Option<String> {
+        let custom = self
+            .session
+            .custom_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty());
+        let name = if self.is_remote {
+            let id = self
+                .remote_session_id
+                .as_deref()
+                .or(self.resume_session_id.as_deref())?;
+            custom.or_else(|| crate::process_title::resolve_session_name(None, id))
+        } else {
+            custom.or_else(|| {
+                crate::process_title::resolve_session_name(
+                    self.session.short_name.as_deref(),
+                    &self.session.id,
+                )
+            })
+        };
+        name.and_then(crate::tui::herdr::label_for_herdr)
+    }
+
+    /// Tell herdr (when running in a herdr pane) whether this client is
+    /// working or idle and which session to resume. Tick-safe: unchanged
+    /// state is a cheap comparison and reports are sent off-thread.
     pub(super) fn sync_herdr_agent_state(&self) {
         if self.suppress_terminal_title_updates || !self.is_remote_client() {
             return;
@@ -198,7 +228,9 @@ impl App {
         };
         let status = &crate::config::config().status;
         if herdr_cli_enabled(status) {
-            crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
+            let session_id = self.active_client_session_id();
+            let label = self.herdr_session_label();
+            crate::tui::herdr::sync(herdr_state, session_id, label.as_deref());
         }
         emit_status_transition(
             if self.permission_waiting {
@@ -529,10 +561,13 @@ mod sink_tests {
     #[cfg(unix)]
     fn herdr_cli_child_body(case: &str) {
         let log = std::path::PathBuf::from(jcode_env::var_os(HERDR_CLI_LOG).expect("log path"));
+        // Count only state reports. A label-bearing report also logs the tab
+        // projection (`pane get`, `tab rename`), which is not a state report.
         let logged_lines = || {
             std::fs::read_to_string(&log)
                 .unwrap_or_default()
                 .lines()
+                .filter(|line| line.starts_with("pane report-agent"))
                 .count()
         };
         let wait_for = |count: usize| {
@@ -562,7 +597,7 @@ mod sink_tests {
                 std::thread::sleep(Duration::from_millis(300));
             }
         }
-        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None);
+        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None, None);
         assert!(wait_for(expected + 1), "control marker not sent");
     }
 
@@ -677,7 +712,7 @@ mod sink_tests {
         } else {
             std::thread::sleep(Duration::from_millis(300));
         }
-        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None);
+        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None, None);
         let marker = if case == "on" { 2 } else { 1 };
         assert!(wait_for(marker), "control marker not sent");
     }
@@ -836,16 +871,23 @@ mod sink_tests {
             "tui::app::terminal_title::sink_tests::herdr_cli_default_calls_herdr_cli_on_transitions",
             None,
         );
+        let reports: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("pane report-agent"))
+            .collect();
         assert_eq!(
-            calls.len(),
+            reports.len(),
             3,
             "default herdr_cli must call the herdr CLI for working, idle, and the marker: {calls:?}"
         );
         assert!(
-            calls[0].contains("--state working"),
+            reports[0].contains("--state working"),
             "transition 1: {calls:?}"
         );
-        assert!(calls[1].contains("--state idle"), "transition 2: {calls:?}");
+        assert!(
+            reports[1].contains("--state idle"),
+            "transition 2: {calls:?}"
+        );
     }
 
     /// Positive control for the release probe: with the default config the same

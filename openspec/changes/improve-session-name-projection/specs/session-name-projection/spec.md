@@ -31,6 +31,15 @@ Inside a herdr pane, Jcode SHALL include the session display label in its agent 
 - **WHEN** `HERDR_ENV` is not `1` or required variables are missing
 - **THEN** no herdr command is run
 
+#### Scenario: Tab label follows the session name
+- **WHEN** a labelled report is sent from a herdr pane
+- **THEN** Jcode resolves the owning tab with `herdr pane get` and renames it with `herdr tab rename` to the label
+- **AND** the tab is renamed again only when the label changes
+
+#### Scenario: Failed tab rename retries
+- **WHEN** `herdr tab rename` fails
+- **THEN** the failure is ignored, the label is not remembered, and the next report retries the rename
+
 ### Requirement: Name changes are re-projected
 A session rename, a title change, or late availability of the remote session id SHALL trigger a herdr report within the existing coalescing rules, even when no turn transition occurs.
 

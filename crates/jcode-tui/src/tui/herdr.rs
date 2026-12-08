@@ -12,10 +12,12 @@
 //! has a short timeout, and failures are ignored so herdr can never slow down
 //! or break the TUI. Outside herdr every entry point is a no-op.
 
+use std::io::Read;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use unicode_width::UnicodeWidthChar;
 
 /// Stable integration id. Must not start with `herdr:`.
 const SOURCE: &str = "jcode";
@@ -26,6 +28,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 /// herdr's resume argv limits.
 const MAX_RESUME_ARGS: usize = 64;
 const MAX_RESUME_BYTES: usize = 8 * 1024;
+/// Longest session label in display cells, for the pane report and the tab.
+const MAX_LABEL_CELLS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
@@ -51,6 +55,9 @@ impl AgentState {
 pub struct StateReport {
     pub state: AgentState,
     pub session_id: Option<String>,
+    /// Display label for the pane (`--message`) and its tab. Display only:
+    /// it never changes the session id, ownership or resume command.
+    pub label: Option<String>,
     pub resume_argv: Option<Vec<String>>,
 }
 
@@ -98,6 +105,12 @@ static LAST_SEQ: Mutex<u64> = Mutex::new(0);
 /// than 0.9.2 fails the whole report with a usage error on the `--` resume
 /// separator, so after that we keep reporting state without it.
 static RESUME_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+/// Set once herdr rejects a report carrying a label. The label is then
+/// dropped from later reports; state, session id and resume still go out.
+static LABEL_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+/// The label last applied to the owning tab. Only a successful rename is
+/// recorded, so a failed one is retried on the next report.
+static LAST_TAB_LABEL: Mutex<Option<String>> = Mutex::new(None);
 
 fn reporter() -> Option<&'static Reporter> {
     REPORTER
@@ -126,24 +139,27 @@ fn reporter() -> Option<&'static Reporter> {
         .as_ref()
 }
 
-/// Report the current state and session. Cheap enough for every UI tick:
-/// outside herdr it returns immediately, and unchanged state is dropped
-/// without allocating. A newer report replaces one that has not been sent.
-pub fn sync(state: AgentState, session_id: Option<&str>) {
+/// Report the current state, session and display label. Cheap enough for every
+/// UI tick: outside herdr it returns immediately, and unchanged state is dropped
+/// without allocating. A newer report replaces one that has not been sent. A
+/// label change alone is reported, so a rename while idle reaches herdr.
+pub fn sync(state: AgentState, session_id: Option<&str>, label: Option<&str>) {
     let Some(reporter) = reporter() else {
         return;
     };
     let report = {
         let mut last = lock(&reporter.last_submitted);
-        if last
-            .as_ref()
-            .is_some_and(|last| last.state == state && last.session_id.as_deref() == session_id)
-        {
+        if last.as_ref().is_some_and(|last| {
+            last.state == state
+                && last.session_id.as_deref() == session_id
+                && last.label.as_deref() == label
+        }) {
             return;
         }
         let report = StateReport {
             state,
             session_id: session_id.map(str::to_owned),
+            label: label.map(str::to_owned),
             resume_argv: session_id
                 .and_then(|id| resume_argv_for_session(id, |key| jcode_env::var(key).ok())),
         };
@@ -209,21 +225,110 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
     if RESUME_UNSUPPORTED.load(Ordering::Relaxed) {
         report.resume_argv = None;
     }
-    let status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
+    if LABEL_UNSUPPORTED.load(Ordering::Relaxed) {
+        report.label = None;
+    }
+    let label = report.label.clone();
+    let mut status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
+    // A usage error on a report that carried a label means "this herdr predates
+    // the label flag". Retry without it; state, session id and resume stay.
+    if is_usage_error(status) && report.label.is_some() {
+        report.label = None;
+        status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
+        if status.is_some_and(|status| status.success()) {
+            LABEL_UNSUPPORTED.store(true, Ordering::Relaxed);
+            crate::logging::info("herdr: this herdr rejects the session label, reporting state only");
+        }
+    }
     // Only a usage error on a report that carried a resume command means
     // "this herdr predates resume". Timeouts and other failures are retried
     // naturally by the next state change and must not disable resume.
-    if !(is_usage_error(status) && resume_command(&report).is_some()) {
+    if is_usage_error(status) && resume_command(&report).is_some() {
+        report.resume_argv = None;
+        let retry = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
+        if retry.is_some_and(|status| status.success()) {
+            RESUME_UNSUPPORTED.store(true, Ordering::Relaxed);
+            crate::logging::info(
+                "herdr: this herdr rejects resume commands (needs 0.9.2+), reporting state only",
+            );
+        }
+    }
+    if let Some(label) = label {
+        project_tab_label(env, &label);
+    }
+}
+
+/// Rename the tab that owns this pane to `label`. Runs on the reporter thread,
+/// never the UI thread. Only a successful rename is remembered, so a failure
+/// (old herdr, pane gone, timeout) is retried on the next report with a label.
+fn project_tab_label(env: &HerdrEnv, label: &str) {
+    if lock(&LAST_TAB_LABEL).as_deref() == Some(label) {
         return;
     }
-    report.resume_argv = None;
-    let retry = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
-    if retry.is_some_and(|status| status.success()) {
-        RESUME_UNSUPPORTED.store(true, Ordering::Relaxed);
-        crate::logging::info(
-            "herdr: this herdr rejects resume commands (needs 0.9.2+), reporting state only",
-        );
+    let Some(tab_id) = pane_tab_id(env) else {
+        return;
+    };
+    let renamed = run_herdr(
+        &env.bin,
+        &["tab".into(), "rename".into(), tab_id, label.to_owned()],
+    );
+    if renamed.is_some_and(|status| status.success()) {
+        *lock(&LAST_TAB_LABEL) = Some(label.to_owned());
     }
+}
+
+/// The tab id of this pane, read from `herdr pane get`. Any field named
+/// `tab_id` that holds a string counts, so the lookup does not depend on the
+/// envelope herdr wraps the pane in.
+fn pane_tab_id(env: &HerdrEnv) -> Option<String> {
+    let stdout = run_herdr_capture(
+        &env.bin,
+        &["pane".into(), "get".into(), env.pane_id.clone()],
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
+    find_tab_id(&value)
+}
+
+fn find_tab_id(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Object(map) => match map.get("tab_id") {
+            Some(serde_json::Value::String(id)) if !id.is_empty() => Some(id.clone()),
+            _ => map.values().find_map(find_tab_id),
+        },
+        serde_json::Value::Array(items) => items.iter().find_map(find_tab_id),
+        _ => None,
+    }
+}
+
+/// Display form of a session name for herdr: control characters dropped and
+/// whitespace collapsed, then cut to [`MAX_LABEL_CELLS`] display cells with a
+/// trailing ellipsis. Counts Unicode display width, so wide glyphs cannot overflow.
+pub fn label_for_herdr(name: &str) -> Option<String> {
+    let collapsed = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if unicode_width::UnicodeWidthStr::width(collapsed.as_str()) <= MAX_LABEL_CELLS {
+        return Some(collapsed);
+    }
+    let mut out = String::new();
+    let mut cells = 0;
+    for c in collapsed.chars() {
+        let width = c.width().unwrap_or(0);
+        if cells + width > MAX_LABEL_CELLS - 1 {
+            break;
+        }
+        cells += width;
+        out.push(c);
+    }
+    out.push('\u{2026}');
+    Some(out)
 }
 
 /// Exit code clap-based CLIs such as herdr use for argument/usage errors.
@@ -266,11 +371,15 @@ fn report_args(pane_id: &str, report: &StateReport, seq: u64) -> Vec<String> {
         AGENT,
         "--state",
         report.state.as_str(),
-        "--seq",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(label) = report.label.as_deref() {
+        args.push("--message".into());
+        args.push(label.to_owned());
+    }
+    args.push("--seq".into());
     args.push(seq.to_string());
     if let Some(session_id) = report.session_id.as_deref() {
         args.push("--agent-session-id".into());
@@ -387,6 +496,42 @@ fn run_herdr(bin: &str, args: &[String]) -> Option<ExitStatus> {
     }
 }
 
+/// Like [`run_herdr`] but returns stdout on success. stdout is drained on a
+/// separate thread so a large reply cannot fill the pipe and stall the child.
+fn run_herdr_capture(bin: &str, args: &[String]) -> Option<Vec<u8>> {
+    let mut child = jcode_env::command(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("JCODE_HOOKS_DISABLED", "1")
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let buf = reader.join().unwrap_or_default();
+                return status.success().then_some(buf);
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -443,6 +588,7 @@ mod tests {
             let report = StateReport {
                 state: AgentState::Blocked,
                 session_id: None,
+                label: None,
                 resume_argv: None,
             };
             let args = report_args("pane-blocked-1", &report, 9);
@@ -460,6 +606,7 @@ mod tests {
         let report = StateReport {
             state: AgentState::Idle,
             session_id: Some("session_fox_123".into()),
+            label: None,
             resume_argv: resume_argv_for_session("session_fox_123", |_| None),
         };
         assert_eq!(
@@ -491,6 +638,7 @@ mod tests {
         let report = StateReport {
             state: AgentState::Working,
             session_id: None,
+            label: None,
             resume_argv: None,
         };
         let args = report_args("p1", &report, 7);
@@ -625,10 +773,219 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct LabelHerdr {
+        dir: std::path::PathBuf,
+        env: HerdrEnv,
+        _serial: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Fake herdr for label tests. `--message` exits `message_exit`, so 2 mimics
+    /// herdr predating the label flag. `pane get` prints a tab id, and
+    /// `tab rename` exits `tab_rename_exit`. Every argv is logged.
+    #[cfg(unix)]
+    impl LabelHerdr {
+        fn new(message_exit: i32, tab_rename_exit: i32) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            static SERIAL: Mutex<()> = Mutex::new(());
+            let serial = lock(&SERIAL);
+            RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
+            LABEL_UNSUPPORTED.store(false, Ordering::Relaxed);
+            *lock(&LAST_TAB_LABEL) = None;
+            let dir = std::env::temp_dir().join(format!(
+                "jcode-herdr-label-{}-{}",
+                std::process::id(),
+                next_seq()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("herdr");
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls.log\"\n\
+                     case \"$*\" in\n\
+                     *--message*) exit {message_exit} ;;\n\
+                     pane\\ get*) echo '{{\"result\":{{\"pane\":{{\"tab_id\":\"tab-7\"}}}}}}' ;;\n\
+                     tab\\ rename*) exit {tab_rename_exit} ;;\n\
+                     esac\nexit 0\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let env = HerdrEnv {
+                bin: bin.display().to_string(),
+                pane_id: "p1".into(),
+            };
+            Self {
+                dir,
+                env,
+                _serial: serial,
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("calls.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for LabelHerdr {
+        fn drop(&mut self) {
+            RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
+            LABEL_UNSUPPORTED.store(false, Ordering::Relaxed);
+            *lock(&LAST_TAB_LABEL) = None;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    fn labelled_report(label: &str) -> StateReport {
+        StateReport {
+            state: AgentState::Idle,
+            session_id: Some("session_fox_1".into()),
+            label: Some(label.into()),
+            resume_argv: resume_argv_for_session("session_fox_1", |_| None),
+        }
+    }
+
+    #[test]
+    fn report_args_carry_label_as_message_before_seq() {
+        let report = labelled_report("otter notes");
+        let args = report_args("p1", &report, 5);
+        let at = args.iter().position(|a| a == "--message").expect("--message");
+        assert_eq!(args[at + 1], "otter notes");
+        assert!(at < args.iter().position(|a| a == "--seq").unwrap());
+        assert!(args.contains(&"session_fox_1".to_string()));
+    }
+
+    #[test]
+    fn report_args_omit_message_without_label() {
+        let report = StateReport {
+            state: AgentState::Working,
+            session_id: None,
+            label: None,
+            resume_argv: None,
+        };
+        assert!(!report_args("p1", &report, 7).contains(&"--message".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn label_is_sent_and_tab_is_renamed_to_session_name() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        let calls = herdr.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(calls[0].contains("--message otter notes"), "{calls:?}");
+        assert!(calls[1].starts_with("pane get p1"), "{calls:?}");
+        assert_eq!(calls[2], "tab rename tab-7 otter notes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn label_dropped_after_usage_error_keeps_session_id_and_resume() {
+        let herdr = LabelHerdr::new(USAGE_ERROR_EXIT_CODE, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert!(LABEL_UNSUPPORTED.load(Ordering::Relaxed));
+        let calls = herdr.calls();
+        // Attempt with label, retry without it, then tab projection.
+        assert!(calls[0].contains("--message"), "{calls:?}");
+        assert!(!calls[1].contains("--message"), "{calls:?}");
+        assert!(calls[1].contains("--agent-session-id session_fox_1"), "{calls:?}");
+        assert!(calls[1].contains(" -- jcode --resume session_fox_1"), "{calls:?}");
+        // Remembered: later reports never send the label again.
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert!(!herdr.calls()[3].contains("--message"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_tab_rename_is_ignored_and_retried_next_report() {
+        let herdr = LabelHerdr::new(0, 1);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(
+            *lock(&LAST_TAB_LABEL),
+            None,
+            "failed rename must not be remembered"
+        );
+        assert!(!LABEL_UNSUPPORTED.load(Ordering::Relaxed));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        let renames = herdr
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("tab rename"))
+            .count();
+        assert_eq!(renames, 2, "failure retried on the next report");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unchanged_label_does_not_rename_tab_again() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        let renames = herdr
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("tab rename"))
+            .count();
+        assert_eq!(renames, 1);
+    }
+
+    /// Rename while idle: same state and session, new label. Exactly one new
+    /// report carries the new label, and the tab is renamed once more.
+    #[cfg(unix)]
+    #[test]
+    fn idle_rename_emits_one_report_with_new_label() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        let before = herdr.calls().len();
+        send_report(&herdr.env, labelled_report("otter renamed"));
+        let calls = herdr.calls();
+        let new_reports: Vec<&String> = calls[before..]
+            .iter()
+            .filter(|c| c.starts_with("pane report-agent"))
+            .collect();
+        assert_eq!(new_reports.len(), 1, "one report for the rename: {calls:?}");
+        assert!(
+            new_reports[0].contains("--message otter renamed"),
+            "report carries the new label: {calls:?}"
+        );
+        let renames: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("tab rename"))
+            .collect();
+        assert_eq!(renames.len(), 2, "tab renamed once per label: {calls:?}");
+    }
+
+    #[test]
+    fn label_for_herdr_truncates_by_display_cells() {
+        assert_eq!(label_for_herdr("  otter\n  notes "), Some("otter notes".into()));
+        assert_eq!(label_for_herdr(" \t "), None);
+        // Wide CJK glyphs are two cells each; the result must fit MAX_LABEL_CELLS.
+        let wide = "漢".repeat(60);
+        let cut = label_for_herdr(&wide).unwrap();
+        assert!(unicode_width::UnicodeWidthStr::width(cut.as_str()) <= MAX_LABEL_CELLS);
+        assert!(cut.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn find_tab_id_reads_nested_pane_envelope() {
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"result":{"pane":{"tab_id":"tab-9"}}}"#).unwrap();
+        assert_eq!(find_tab_id(&value), Some("tab-9".into()));
+        assert_eq!(find_tab_id(&serde_json::json!({"result": {}})), None);
+    }
+
+    #[cfg(unix)]
     fn idle_report_with_resume() -> StateReport {
         StateReport {
             state: AgentState::Idle,
             session_id: Some("session_fox_1".into()),
+            label: None,
             resume_argv: resume_argv_for_session("session_fox_1", |_| None),
         }
     }
@@ -753,6 +1110,7 @@ mod tests {
             StateReport {
                 state: AgentState::Working,
                 session_id: None,
+                label: None,
                 resume_argv: None,
             },
         );
@@ -761,6 +1119,7 @@ mod tests {
             StateReport {
                 state: AgentState::Idle,
                 session_id: None,
+                label: None,
                 resume_argv: None,
             },
         );
@@ -819,9 +1178,9 @@ mod tests {
                 }
                 false
             };
-            sync(AgentState::Working, None);
+            sync(AgentState::Working, None, None);
             assert!(wait_for_lines(1), "working report not sent");
-            sync(AgentState::Idle, None);
+            sync(AgentState::Idle, None, None);
             assert!(wait_for_lines(2), "idle report not sent");
         }
         if std::env::var_os(CHILD).is_some() {
@@ -895,7 +1254,7 @@ mod tests {
     fn release_on_quit_reaches_path_herdr_after_idle() {
         const LOG: &str = "JCODE_HERDR_RELEASE_LOG";
         if let Some(log) = std::env::var_os(LOG) {
-            sync(AgentState::Idle, None);
+            sync(AgentState::Idle, None, None);
             let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
                 let sent = std::fs::read_to_string(&log).unwrap_or_default();

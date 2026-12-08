@@ -82,6 +82,9 @@ impl App {
                 .or(self.resume_session_id.as_deref())
                 .unwrap_or("connecting");
             self.set_terminal_title_base(session, format!("jcode SSH {host} {session}"));
+            // The SSH title returns early. Still project the herdr label, since
+            // the session is a jcode session that herdr must not show as a number.
+            self.sync_herdr_agent_state();
             return;
         }
         let session_id = if self.is_remote {
@@ -138,6 +141,10 @@ impl App {
             is_canary,
         );
         self.set_terminal_title_base(session_id, window_title);
+        // Rename, title change and a late remote session id all change the herdr
+        // label, even while idle. `sync` dedups unchanged reports, so repeat calls
+        // from turn transitions cost nothing extra.
+        self.sync_herdr_agent_state();
     }
 
     pub(super) fn reconnect_target_session_id(&self) -> Option<String> {
