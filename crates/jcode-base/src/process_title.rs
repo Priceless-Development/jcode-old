@@ -13,10 +13,25 @@ pub fn compact_process_title(prefix: &str, name: Option<&str>) -> String {
     title
 }
 
+/// Single source of truth for a session's short display name.
+///
+/// A stored short name wins, otherwise the name is parsed from the session id.
+/// A purely numeric segment is a legacy `session_<millis>_<n>` id with no
+/// memorable name, so it yields `None`.
+pub fn resolve_session_name<'a>(
+    short_name: Option<&'a str>,
+    session_id: &'a str,
+) -> Option<&'a str> {
+    short_name
+        .into_iter()
+        .chain(crate::id::extract_session_name(session_id))
+        .find(|name| !name.is_empty() && !name.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub fn session_name(session_id: &str) -> String {
-    crate::id::extract_session_name(session_id)
-        .map(|name| name.to_string())
-        .unwrap_or_else(|| session_id.to_string())
+    resolve_session_name(None, session_id)
+        .unwrap_or(session_id)
+        .to_string()
 }
 
 fn normalized_display_title(title: &str) -> Option<String> {
@@ -145,6 +160,43 @@ pub fn set_client_remote_display_title(server_name: &str, session_name: &str, is
 mod tests {
     use super::*;
     use crate::storage::lock_test_env;
+
+    #[test]
+    fn session_name_short_name_wins() {
+        assert_eq!(
+            resolve_session_name(Some("otter"), "session_fox_1234567890"),
+            Some("otter")
+        );
+    }
+
+    #[test]
+    fn session_name_parsed_from_id() {
+        assert_eq!(
+            resolve_session_name(None, "session_blue-whale_1234567890_deadbeefcafebabe"),
+            Some("blue-whale")
+        );
+        assert_eq!(session_name("session_fox_1234567890"), "fox");
+    }
+
+    #[test]
+    fn session_name_numeric_legacy_is_none() {
+        assert_eq!(
+            resolve_session_name(None, "session_1234567890_9876543210"),
+            None
+        );
+        assert_eq!(resolve_session_name(Some(""), "session_1234567890_1"), None);
+        assert_eq!(
+            session_name("session_1234567890_9876543210"),
+            "session_1234567890_9876543210"
+        );
+    }
+
+    #[test]
+    fn session_name_none_without_name() {
+        assert_eq!(resolve_session_name(None, "invalid"), None);
+        assert_eq!(resolve_session_name(None, "session_"), None);
+        assert_eq!(session_name("invalid"), "invalid");
+    }
 
     #[test]
     fn terminal_session_label_includes_custom_title_and_short_name() {

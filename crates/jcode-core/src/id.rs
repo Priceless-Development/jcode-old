@@ -476,6 +476,60 @@ mod tests {
         assert_eq!(name, free, "reused an occupied identity while one was free");
     }
 
+    #[test]
+    fn select_available_name_when_all_used_wraps_through_the_pool() {
+        let used: HashSet<String> = SESSION_NAMES
+            .iter()
+            .map(|(word, _)| word.to_string())
+            .collect();
+        let cursor = AtomicUsize::new(SESSION_NAMES.len() - 2);
+        let picks: Vec<&str> = (0..4)
+            .map(|_| select_available_session_name(&used, &cursor, |_| {}))
+            .collect();
+        // Reuse is allowed, and every pick is a real pool name.
+        assert!(picks.iter().all(|p| used.contains(*p)));
+        // The cursor wraps back to the start of the pool instead of running off the end.
+        assert_ne!(picks[0], picks[1]);
+        assert_eq!(picks[0], SESSION_NAMES[SESSION_NAMES.len() - 2].0);
+        assert_eq!(picks[1], SESSION_NAMES[SESSION_NAMES.len() - 1].0);
+        assert_eq!(picks[2], SESSION_NAMES[0].0);
+    }
+
+    #[test]
+    fn select_available_name_survives_cursor_overflow() {
+        let used: HashSet<String> = SESSION_NAMES
+            .iter()
+            .map(|(word, _)| word.to_string())
+            .collect();
+        let cursor = AtomicUsize::new(usize::MAX - 1);
+        for _ in 0..3 {
+            let name = select_available_session_name(&used, &cursor, |_| {});
+            assert!(used.contains(name));
+        }
+    }
+
+    #[test]
+    fn select_available_name_falls_back_when_cursor_keeps_skipping_free_names() {
+        // A competing creator advances the cursor by len-1 after every probe, so each of
+        // this creator's len probes lands on the same slot (0). The sole free name is
+        // elsewhere, so only the deterministic scan can find it.
+        let len = SESSION_NAMES.len();
+        let free = SESSION_NAMES[5].0;
+        let used: HashSet<String> = SESSION_NAMES
+            .iter()
+            .map(|(word, _)| word.to_string())
+            .filter(|word| word != free)
+            .collect();
+        let cursor = AtomicUsize::new(0);
+        let mut probed = HashSet::new();
+        let name = select_available_session_name(&used, &cursor, |index| {
+            probed.insert(index);
+            cursor.fetch_add(len - 1, Ordering::Relaxed);
+        });
+        assert_eq!(probed, HashSet::from([0]), "cursor loop must never see the free slot");
+        assert_eq!(name, free, "fallback scan must find the free identity");
+    }
+
     /// Returns true for emoji that commonly fail to render as a single glyph on
     /// older terminal fonts or in window titles: ZWJ sequences (split into
     /// pieces), codepoints added in Unicode 13.0 or later (rendered as tofu

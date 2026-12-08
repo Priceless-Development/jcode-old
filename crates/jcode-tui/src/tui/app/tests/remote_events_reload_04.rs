@@ -603,6 +603,41 @@ fn test_remote_tui_state_prefers_cached_model_during_brief_connecting_phase() {
 }
 
 #[test]
+fn test_local_and_remote_session_display_name_agree() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("create temp home");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    for session_id in ["session_otter_123", "session_blue-whale_1234567890_deadbeefcafebabe"] {
+        let mut session =
+            crate::session::Session::create_with_id(session_id.to_string(), None, None);
+        session.save().expect("save session");
+
+        let remote = App::new_for_remote(Some(session_id.to_string()));
+        let mut local = create_test_app();
+        local.session = session;
+
+        assert_eq!(
+            crate::tui::TuiState::session_display_name(&local),
+            crate::tui::TuiState::session_display_name(&remote),
+            "local and remote names differ for {session_id}"
+        );
+    }
+
+    // A numeric legacy id has no name: remote shows none, local keeps the raw-id fallback.
+    let legacy_id = "session_1234567890_9876543210";
+    let remote = App::new_for_remote(Some(legacy_id.to_string()));
+    assert_eq!(crate::tui::TuiState::session_display_name(&remote), None);
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[test]
 fn test_remote_tui_state_falls_back_to_cached_model_after_startup_phase_clears() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");

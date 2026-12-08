@@ -995,11 +995,18 @@ impl crate::tui::TuiState for App {
             self.remote_session_id
                 .as_ref()
                 .or(self.resume_session_id.as_ref())
-                .as_ref()
-                .and_then(|id| crate::id::extract_session_name(id))
+                .and_then(|id| crate::process_title::resolve_session_name(None, id))
                 .map(|s| s.to_string())
         } else {
-            Some(self.session.display_name().to_string())
+            // Local keeps its raw-id fallback: a legacy id with no name still shows the id.
+            Some(
+                crate::process_title::resolve_session_name(
+                    self.session.short_name.as_deref(),
+                    &self.session.id,
+                )
+                .unwrap_or(&self.session.id)
+                .to_string(),
+            )
         }
     }
 

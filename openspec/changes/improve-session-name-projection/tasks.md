@@ -2,8 +2,8 @@
 - [ ] 1.1 Review `git diff crates/jcode-tui/src/tui/herdr.rs`, then commit that file alone, leaving `config.toml`, `.gitignore` and scratch files. Verify: `justrust test -p jcode-tui --lib herdr` = 15 passed; `git show --stat HEAD` lists one file.
 
 ## 2. Resolver
-- [ ] 2.1 Add `resolve_session_name` in `jcode-base` (`session.rs` or `process_title.rs`); numeric parsed segment returns none. Verify: `justrust test -p jcode-base session_name` covers short-name-wins, id-parse, numeric legacy, no name.
-- [ ] 2.2 Route `Session::display_name`, `process_title::session_name` and `tui_state.rs` `session_display_name` through it. Verify: new test asserting local and remote give the same name for one session; existing `process_title` and `terminal_title` tests pass.
+- [x] 2.1 Add `resolve_session_name` in `jcode-base` (`session.rs` or `process_title.rs`); numeric parsed segment returns none. Verify: `justrust test -p jcode-base session_name` covers short-name-wins, id-parse, numeric legacy, no name.
+- [x] 2.2 Route `Session::display_name`, `process_title::session_name` and `tui_state.rs` `session_display_name` through it. Verify: new test asserting local and remote give the same name for one session; existing `process_title` and `terminal_title` tests pass.
 
 ## 3. herdr label
 Depends on 2.
@@ -16,7 +16,7 @@ Depends on 2.
 - [ ] 4.2 If go: add detection plus `herdr-app do pane.rename` projection with timeout and ignore-failures. Verify: fake `herdr-app` on `PATH` tests for success, timeout, absence. If no-go: skip and mark cancelled with the reason.
 
 ## 5. id.rs edges
-- [ ] 5.1 Add tests for `select_available_session_name` all-used wrap and concurrent-cursor fallback. Verify: `justrust test -p jcode-core id`.
+- [x] 5.1 Add tests for `select_available_session_name` all-used wrap and concurrent-cursor fallback. Verify: `justrust test -p jcode-core id`.
 
 ## 6. Acceptance
 - [ ] 6.1 `justrust check -p jcode`, then `justrust test -p jcode-core -p jcode-base -p jcode-tui` filtered to session, process_title, herdr, terminal_title, id. All pass.

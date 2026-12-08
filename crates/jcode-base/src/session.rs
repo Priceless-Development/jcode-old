@@ -1055,9 +1055,7 @@ impl Session {
 
     /// Get the display name for this session (short memorable name if available)
     pub fn display_name(&self) -> &str {
-        self.short_name
-            .as_deref()
-            .or_else(|| extract_session_name(&self.id))
+        crate::process_title::resolve_session_name(self.short_name.as_deref(), &self.id)
             .unwrap_or(&self.id)
     }
 
