@@ -417,11 +417,16 @@ fn ensure_test_jcode_home_if_unset() {
     // several tests hold it while calling `create_test_app` (e.g. the
     // pinned-todo-band test), so a blocking `lock_test_env()` here would
     // self-deadlock whenever a preceding test removed JCODE_HOME on drop.
-    // `try_lock` keeps the serialization when the lock is free and degrades
-    // to the caller's own exclusion when this thread already holds it: if
-    // try_lock fails because *we* hold the lock, no other thread can race
-    // this read-modify-write anyway.
-    let _env_lock = crate::storage::test_env_lock().try_lock();
+    //
+    // When `try_lock` fails, either this thread holds the lock or another
+    // thread does, and the two cannot be told apart. A holder on another
+    // thread may be about to scope JCODE_HOME to its own tempdir, and
+    // overwriting that with the shared home mid-test made ambient queue
+    // reads return another home's (empty) queue. Back off: a lock holder
+    // owns the environment for the duration of its test.
+    let Ok(_env_lock) = crate::storage::test_env_lock().try_lock() else {
+        return;
+    };
 
     if jcode_env::var_os("JCODE_HOME").is_some() {
         return;

@@ -32,7 +32,7 @@ There are two causes, both in test code that came from upstream:
 
 - `crates/jcode-tui/src/tui/app/helpers/clipboard_helper.rs` (the `ordering_tests` module only)
 - `crates/jcode-tui/src/tui/app/helpers_tests.rs` (the handterm test and the local `EnvVarGuard`)
-- Not in scope: `herdr.rs` `PathHerdrStub`. It adds its directory to the front of `PATH` and keeps the rest, so it only failed as a victim. The other 29 bare-name spawn sites also stay unchanged.
+- Not in scope: the `PATH` handling of `herdr.rs` `PathHerdrStub`. It adds its directory to the front of `PATH` and keeps the rest, so it only failed as a victim. The other 29 bare-name spawn sites also stay unchanged. In scope, test code only: the ETXTBSY probe in `herdr.rs` script stubs and the `ensure_test_jcode_home_if_unset` back-off (design decisions 3 and 4).
 
 ## Linear
 
