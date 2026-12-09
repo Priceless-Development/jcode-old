@@ -26,6 +26,12 @@ impl EnvVarGuard {
         crate::env::set_var(key, value);
         Self { key, prev }
     }
+
+    fn remove(key: &'static str) -> Self {
+        let prev = jcode_env::var_os(key);
+        crate::env::remove_var(key);
+        Self { key, prev }
+    }
 }
 
 impl Drop for EnvVarGuard {
@@ -143,6 +149,8 @@ fn swarm_effort_display_labels_default_to_low() {
 #[test]
 fn detected_resume_terminal_recognizes_handterm_term_program() {
     let _env_lock = crate::storage::lock_test_env();
+    let _herdr_env = EnvVarGuard::remove("HERDR_ENV");
+    let _herdr_pane = EnvVarGuard::remove("HERDR_PANE_ID");
     let _guard = EnvVarGuard::set_value("TERM_PROGRAM", "handterm");
     assert_eq!(detected_resume_terminal().as_deref(), Some("handterm"));
 }

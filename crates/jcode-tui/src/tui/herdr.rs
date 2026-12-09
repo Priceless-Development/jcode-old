@@ -745,6 +745,43 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// Write an executable test stub and wait until it can be exec'd.
+    ///
+    /// Another test thread may `fork()` while this file's write fd is open; the
+    /// child keeps that fd until its own `exec`, and exec'ing the stub in that
+    /// window fails with ETXTBSY ("Text file busy"). One successful probe exec
+    /// proves no forked child still holds a write fd on this inode, and none
+    /// can appear later. The probe sets `JCODE_STUB_PROBE`, and the injected
+    /// first line makes the script exit before doing anything else.
+    #[cfg(unix)]
+    fn install_stub(bin: &std::path::Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let guarded = match script.split_once('\n') {
+            Some((shebang, rest)) => {
+                format!("{shebang}\n[ -n \"$JCODE_STUB_PROBE\" ] && exit 0\n{rest}")
+            }
+            None => script.to_string(),
+        };
+        std::fs::write(bin, guarded).unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..2000 {
+            let probe = std::process::Command::new(bin)
+                .env("JCODE_STUB_PROBE", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            match probe {
+                Ok(_) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(e) => panic!("probe stub {}: {e}", bin.display()),
+            }
+        }
+        panic!("stub {} stayed busy", bin.display());
+    }
+
     fn env(pairs: &[(&str, &str)]) -> Option<HerdrEnv> {
         let map: std::collections::HashMap<String, String> = pairs
             .iter()
@@ -935,7 +972,6 @@ mod tests {
     #[cfg(unix)]
     impl FakeHerdr {
         fn new(resume_exit_code: i32) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let serial = lock(&SERIAL);
             RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
@@ -947,14 +983,12 @@ mod tests {
             let bin = dir.join("herdr");
             // The script logs next to itself via `$0` rather than embedding
             // the temp path, so any `TMPDIR` (spaces, quotes) works.
-            std::fs::write(
+            install_stub(
                 &bin,
-                format!(
+                &format!(
                     "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls.log\"\nfor a in \"$@\"; do [ \"$a\" = -- ] && exit {resume_exit_code}; done\nexit 0\n"
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let env = HerdrEnv {
                 bin: bin.display().to_string(),
                 pane_id: "p1".into(),
@@ -1002,7 +1036,6 @@ mod tests {
         const PANE_JSON: &'static str = r#"{"result":{"pane":{"pane_id":"p1","tab_id":"tab-7"}}}"#;
 
         fn new(message_exit: i32, tab_rename_exit: i32) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let serial = lock(&SERIAL);
             RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
             LABEL_UNSUPPORTED.store(false, Ordering::Relaxed);
@@ -1033,8 +1066,7 @@ exit 0
 "#
             .replace("MESSAGE_EXIT", &message_exit.to_string())
             .replace("TAB_RENAME_EXIT", &tab_rename_exit.to_string());
-            std::fs::write(&bin, script).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            install_stub(&bin, &script);
             let herdr = Self {
                 dir,
                 env: HerdrEnv {
@@ -1697,7 +1729,6 @@ exit 0
     /// A fake whose script is `body`, run with its own directory as `$d`.
     #[cfg(unix)]
     fn script_herdr(body: &str) -> (std::path::PathBuf, String) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!(
             "jcode-herdr-script-{}-{}",
             std::process::id(),
@@ -1705,12 +1736,10 @@ exit 0
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("herdr");
-        std::fs::write(
+        install_stub(
             &bin,
-            format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{body}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{body}\n"),
+        );
         let bin = bin.display().to_string();
         (dir, bin)
     }
@@ -1841,7 +1870,6 @@ exit 0
     #[cfg(unix)]
     impl PathHerdrStub {
         fn install() -> Self {
-            use std::os::unix::fs::PermissionsExt;
             // Same order as every SERIAL fixture: SERIAL first, then the env lock.
             let serial = lock(&SERIAL);
             let env_lock = crate::storage::lock_test_env();
@@ -1857,12 +1885,10 @@ exit 0
             let log = dir.join("calls.log");
             let quoted_log = log.display().to_string().replace('\'', r"'\''");
             let bin = dir.join("herdr");
-            std::fs::write(
+            install_stub(
                 &bin,
-                format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+            );
 
             let prev_path = jcode_env::var_os("PATH");
             let mut paths = vec![dir.clone()];
@@ -1995,7 +2021,6 @@ exit 0
             return;
         }
 
-        use std::os::unix::fs::PermissionsExt;
         let _env_lock = crate::storage::lock_test_env();
         let dir = std::env::temp_dir().join(format!(
             "jcode-herdr-sync-{}-{}",
@@ -2006,12 +2031,10 @@ exit 0
         let log = dir.join("calls.log");
         let bin = dir.join("herdr");
         let quoted_log = log.display().to_string().replace('\'', r"'\''");
-        std::fs::write(
+        install_stub(
             &bin,
-            format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+        );
         let path = std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         )))
@@ -2083,7 +2106,6 @@ exit 0
             }
             panic!("release report not sent");
         }
-        use std::os::unix::fs::PermissionsExt;
         let _env_lock = crate::storage::lock_test_env();
         let dir = std::env::temp_dir().join(format!(
             "jcode-herdr-release-{}-{}",
@@ -2094,12 +2116,10 @@ exit 0
         let log = dir.join("calls.log");
         let bin = dir.join("herdr");
         let quoted_log = log.display().to_string().replace('\'', r"'\''");
-        std::fs::write(
+        install_stub(
             &bin,
-            format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\necho \"$*\" >> '{quoted_log}'\nexit 0\n"),
+        );
         let path = std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         )))
