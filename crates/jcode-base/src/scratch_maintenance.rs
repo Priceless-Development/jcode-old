@@ -237,14 +237,19 @@ pub fn prune_stale_scratch_in(
             continue;
         }
         let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(kind) if kind.is_dir() => remove_dir_tree(&path),
             Ok(_) => std::fs::remove_file(&path),
             Err(err) => Err(err),
         };
-        if removed.is_ok() {
-            report.removed.push(path);
-        } else {
-            report.kept += 1;
+        match removed {
+            Ok(()) => report.removed.push(path),
+            Err(err) => {
+                crate::logging::warn(&format!(
+                    "scratch cleanup could not remove {}: {err}",
+                    path.display()
+                ));
+                report.kept += 1;
+            }
         }
     }
     report
@@ -252,6 +257,11 @@ pub fn prune_stale_scratch_in(
 
 /// True if `path` or anything beneath it was modified at or after `cutoff`.
 /// Symlinks are inspected but never followed. Stops at the first recent hit.
+///
+/// Unreadable directories are skipped for mtime: their children cannot be
+/// listed, so they neither keep the entry alive nor abort the walk. The entry
+/// stays removable, and [`remove_dir_tree`] restores access before deleting.
+/// This walk never changes permissions, so kept entries are left untouched.
 fn modified_since(path: &Path, cutoff: SystemTime) -> bool {
     let mut stack = vec![path.to_path_buf()];
     while let Some(current) = stack.pop() {
@@ -272,7 +282,49 @@ fn modified_since(path: &Path, cutoff: SystemTime) -> bool {
     }
     false
 }
-
+/// Remove a stale scratch entry. On unix, owner rwx is first granted on every
+/// real directory beneath it, so read-only or `mode 000` trees can be deleted.
+/// Symlinks are never followed. Errors are returned for the caller to log.
+fn remove_dir_tree(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    unlock_tree(path);
+    std::fs::remove_dir_all(path)
+}
+/// Grant the owner rwx on every real directory under `root`, inclusive.
+/// Nothing outside `root` is touched, and symlinks are not followed.
+#[cfg(unix)]
+fn unlock_tree(root: &Path) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Err(err) = unlock_dir(&dir) {
+            crate::logging::warn(&format!(
+                "scratch cleanup could not unlock {}: {err}",
+                dir.display()
+            ));
+            continue;
+        }
+        let Ok(children) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for child in children.flatten() {
+            if child.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(child.path());
+            }
+        }
+    }
+}
+/// Add owner rwx to a real directory. Symlinks and non-directories are refused.
+#[cfg(unix)]
+fn unlock_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut perms = meta.permissions();
+    perms.set_mode(perms.mode() | 0o700);
+    std::fs::set_permissions(dir, perms)
+}
 /// Working directories of live processes, so an in-progress build or shell
 /// sitting inside a scratch entry is never deleted out from under it.
 #[cfg(target_os = "linux")]
@@ -563,6 +615,50 @@ mod tests {
         let real = home.join("cache/scratch");
         let targets = scratch_prune_targets(Some(real.clone()), None, None, Some(home));
         assert_eq!(targets, vec![fs::canonicalize(real).unwrap()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removes_stale_entries_with_unreadable_subdirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tmp");
+        let scratch = tmp.path();
+
+        // Stale entry whose subdirs are unreadable (mode 000) or read-only (0o500).
+        let stale = scratch.join("stale");
+        let locked = stale.join("backups");
+        let locked_file = locked.join("state.bin");
+        let readonly = stale.join("pkg/inner");
+        let readonly_file = readonly.join("f");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(&locked_file, b"x").unwrap();
+        fs::create_dir_all(&readonly).unwrap();
+        fs::write(&readonly_file, b"x").unwrap();
+        // Age while still readable: children first, then their directories.
+        for path in [
+            &locked_file,
+            &locked,
+            &readonly_file,
+            &readonly,
+            &stale.join("pkg"),
+            &stale,
+        ] {
+            age(path, 30 * DAY);
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&readonly, fs::Permissions::from_mode(0o500)).unwrap();
+
+        // Fresh neighbour: recent mtime, so it must be kept.
+        let fresh = scratch.join("fresh");
+        fs::create_dir_all(fresh.join("ro")).unwrap();
+        fs::write(fresh.join("ro/f"), b"x").unwrap();
+
+        let report = prune_stale_scratch_in(scratch, SystemTime::now(), 7 * DAY, &[]);
+
+        assert!(!stale.exists(), "stale tree with unreadable subdirs must be removed");
+        assert_eq!(report.removed, vec![stale]);
+        assert!(fresh.join("ro/f").exists(), "fresh entry must be kept");
+        assert_eq!(report.kept, 1);
     }
 
     #[cfg(unix)]
