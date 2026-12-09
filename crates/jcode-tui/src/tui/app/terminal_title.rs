@@ -17,6 +17,10 @@ pub(super) struct TerminalTitleState {
     pub last_sent: String,
     pub last_refresh: Option<Instant>,
     pub last_work: Option<Duration>,
+    /// Remote session id the stored `/rename` title belongs to. A remote
+    /// client keeps one local `session`, so the title would otherwise outlive a
+    /// switch to another remote session. Only the herdr label reads it.
+    pub custom_title_session_id: Option<String>,
 }
 
 pub(super) fn edit_line_counts(message: &DisplayMessage) -> (usize, usize) {
@@ -206,15 +210,26 @@ impl App {
     /// the shared resolver. A legacy id with no name yields no label, so herdr
     /// keeps its default instead of showing the numeric id segment.
     pub(super) fn herdr_session_label(&self) -> Option<String> {
+        let (id, resolved) = self.resolved_session_name()?;
+        // A remote client's rename belongs to the session it was applied to.
         let custom = self
             .session
             .custom_title
             .as_deref()
             .map(str::trim)
-            .filter(|title| !title.is_empty());
+            .filter(|title| !title.is_empty())
+            .filter(|_| {
+                !self.is_remote
+                    || self
+                        .terminal_title
+                        .borrow()
+                        .custom_title_session_id
+                        .as_deref()
+                        == Some(id)
+            });
         let name = match custom {
             Some(custom) => Some(custom),
-            None => self.resolved_session_name()?.1,
+            None => resolved,
         };
         name.and_then(crate::tui::herdr::label_for_herdr)
     }
@@ -257,8 +272,11 @@ impl App {
     pub(super) fn set_terminal_title_base(&self, session_id: &str, base: String) {
         let mut state = self.terminal_title.borrow_mut();
         if state.session_id != session_id {
+            // The rename owner is compared by id on read, so it survives the reset.
+            let custom_title_session_id = state.custom_title_session_id.take();
             *state = TerminalTitleState::default();
             state.session_id = session_id.to_owned();
+            state.custom_title_session_id = custom_title_session_id;
         }
         state.base = base;
         state.last_refresh = None;
@@ -697,6 +715,7 @@ mod sink_tests {
             .env(HERDR_CLI_CHILD, case)
             .env(HERDR_CLI_LOG, &log)
             .env("JCODE_HOME", &home)
+            .env(crate::tui::herdr::TEST_REPORTER_OPT_IN, "1")
             .env("HERDR_ENV", "1")
             .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
             .env("HERDR_BIN_PATH", "herdr")

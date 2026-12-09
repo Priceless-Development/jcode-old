@@ -36,13 +36,13 @@
 ## Review rework (2026-12-08)
 ### Tab overwrite policy (owner decision, review S3)
 - `herdr tab get <tab>` is read first. Shape (probed on our own scratch tab, closed after): `{"id":"cli:tab:get","result":{"tab":{"agent_status","focused","label","number","pane_count","tab_id","workspace_id"},"type":"tab_info"}}`. The label is `result.tab.label`.
-- The tab is renamed only when its current label is herdr's default numeric label (all digits) or equals the label this process applied last. A label set by hand or by another tool is never overwritten. A tab that already shows the wanted label is recorded as applied without a rename.
+- The tab is renamed only when its current label is herdr's default numeric label (all digits) or equals the label this process applied last to that same tab. The last applied label is remembered with its tab id, so a label written to tab A is never treated as ours on tab B. A label set by hand or by another tool is never overwritten. A tab that already shows the wanted label is recorded as applied without a rename.
 - If `tab get` fails or cannot be parsed, the rename is skipped and retried later. No config key is added: `[status] herdr_cli` stays the only switch.
 - `release()` does not restore the previous tab label, so a tab keeps the last name jcode gave it after the session quits.
 - Two jcode panes in one tab: each process only overwrites a numeric label or its own last label, so the first one to name the tab keeps it until it renames itself. The other pane never takes it over.
 
 ### Tab id source (review S8)
-- `HERDR_TAB_ID` from the pane env is used when set, which saves a `pane get`. Otherwise the id is `result.pane.tab_id` of `herdr pane get`, and when that object names a pane id it must be ours. A recursive search for `tab_id` is the last fallback, only when `result.pane` is absent.
+- The owning tab comes from `herdr pane get` first, because it follows `herdr pane move`: `result.pane.tab_id`, and when that object names a pane id it must be ours. A recursive search for `tab_id` is used only when `result.pane` is absent. `HERDR_TAB_ID` is fixed when the pane starts, so it is only the fallback when `pane get` fails or names no tab for this pane.
 
 ### Retry (review N6)
 - A failed rename (or failed `tab get` / `pane get`) is not remembered, but reports are deduplicated, so the retry happens on the next state transition (the end of the current turn or the next one), not while idle.

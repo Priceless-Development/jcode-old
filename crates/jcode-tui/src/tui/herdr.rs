@@ -69,7 +69,8 @@ pub struct StateReport {
 struct HerdrEnv {
     bin: String,
     pane_id: String,
-    /// `HERDR_TAB_ID` when herdr exported it. Saves a `pane get` per rename.
+    /// `HERDR_TAB_ID` when herdr exported it. Fixed at spawn, so it goes stale
+    /// after `herdr pane move`; used only when `pane get` cannot resolve the tab.
     tab_id: Option<String>,
 }
 
@@ -115,15 +116,33 @@ static RESUME_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 /// Set once herdr rejects a report carrying a label. The label is then
 /// dropped from later reports; state, session id and resume still go out.
 static LABEL_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
-/// The label this process last applied to the owning tab. Only a successful
-/// rename is recorded, so a failed one is retried on the next report. It also
-/// marks the tab label as ours: a tab showing anything else was set by the
-/// user or another tool and is left alone.
-static LAST_TAB_LABEL: Mutex<Option<String>> = Mutex::new(None);
+/// The `(tab id, label)` this process last applied. Only a successful rename
+/// is recorded, so a failed one is retried on the next report. It also marks
+/// that label as ours, but only on that tab: a label written to tab A says
+/// nothing about tab B. A tab showing anything else was set by the user or
+/// another tool and is left alone.
+static LAST_TAB_LABEL: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Child processes that exercise the real reporter set this variable. Without
+/// it the reporter never starts under `cfg(test)`, so in-process tests cannot
+/// reach a real herdr when a developer runs them inside a herdr pane.
+#[cfg(test)]
+pub(crate) const TEST_REPORTER_OPT_IN: &str = "JCODE_TEST_HERDR_REPORTER";
+
+#[cfg(test)]
+fn test_opt_in() -> bool {
+    // Raw process env on purpose: only a parent that sets it explicitly on a
+    // child command enables the reporter, never the in-process env overlay.
+    std::env::var_os(TEST_REPORTER_OPT_IN).is_some_and(|value| value == "1")
+}
 
 fn reporter() -> Option<&'static Reporter> {
     REPORTER
         .get_or_init(|| {
+            #[cfg(test)]
+            if !test_opt_in() {
+                return None;
+            }
             let env = HerdrEnv::from_lookup(|key| jcode_env::var(key).ok())?;
             crate::logging::info(&format!(
                 "herdr: reporting agent state for pane {}",
@@ -292,29 +311,40 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
 /// rename is skipped. Only a successful rename (or a tab that already shows
 /// `label`) is remembered, so a failure is retried on the next report.
 fn project_tab_label(env: &HerdrEnv, label: &str) {
-    if lock(&LAST_TAB_LABEL).as_deref() == Some(label) {
-        return;
-    }
     let Some(tab_id) = owning_tab_id(env) else {
         return;
     };
+    let last_here = |tab_id: &str| {
+        lock(&LAST_TAB_LABEL)
+            .as_ref()
+            .filter(|(last_tab, _)| last_tab == tab_id)
+            .map(|(_, last_label)| last_label.clone())
+    };
+    if last_here(&tab_id).as_deref() == Some(label) {
+        return;
+    }
     let Some(current) = tab_label(env, &tab_id) else {
         return;
     };
     if current == label {
-        *lock(&LAST_TAB_LABEL) = Some(label.to_owned());
+        *lock(&LAST_TAB_LABEL) = Some((tab_id, label.to_owned()));
         return;
     }
-    let ours = lock(&LAST_TAB_LABEL).as_deref() == Some(current.as_str());
+    let ours = last_here(&tab_id).as_deref() == Some(current.as_str());
     if !ours && !is_default_tab_label(&current) {
         return;
     }
     let renamed = run_herdr(
         &env.bin,
-        &["tab".into(), "rename".into(), tab_id, label.to_owned()],
+        &[
+            "tab".into(),
+            "rename".into(),
+            tab_id.clone(),
+            label.to_owned(),
+        ],
     );
     if renamed.is_some_and(|status| status.success()) {
-        *lock(&LAST_TAB_LABEL) = Some(label.to_owned());
+        *lock(&LAST_TAB_LABEL) = Some((tab_id, label.to_owned()));
     }
 }
 
@@ -334,18 +364,17 @@ fn tab_label(env: &HerdrEnv, tab_id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The tab that owns this pane: `HERDR_TAB_ID` when herdr exported it, else
-/// read from `herdr pane get`.
+/// The tab that owns this pane. `herdr pane get` is asked first because it
+/// follows `herdr pane move`; `HERDR_TAB_ID` is fixed at spawn and is only the
+/// fallback when `pane get` fails or names no tab for this pane.
 fn owning_tab_id(env: &HerdrEnv) -> Option<String> {
-    if let Some(tab_id) = &env.tab_id {
-        return Some(tab_id.clone());
-    }
-    let stdout = run_herdr_capture(
+    let from_pane = run_herdr_capture(
         &env.bin,
         &["pane".into(), "get".into(), env.pane_id.clone()],
-    )?;
-    let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
-    tab_id_from_pane_reply(&value, &env.pane_id)
+    )
+    .and_then(|stdout| serde_json::from_slice::<serde_json::Value>(&stdout).ok())
+    .and_then(|value| tab_id_from_pane_reply(&value, &env.pane_id));
+    from_pane.or_else(|| env.tab_id.clone())
 }
 
 /// Read the tab id from a `pane get` reply. The pane object at `result.pane`
@@ -1210,7 +1239,10 @@ exit 0
         send_report(&herdr.env, labelled_report("otter notes"));
         send_report(&herdr.env, labelled_report("otter renamed"));
         assert_eq!(herdr.count("tab rename"), 2, "{:?}", herdr.calls());
-        assert_eq!(*lock(&LAST_TAB_LABEL), Some("otter renamed".into()));
+        assert_eq!(
+            *lock(&LAST_TAB_LABEL),
+            Some(("tab-7".into(), "otter renamed".into()))
+        );
     }
 
     #[cfg(unix)]
@@ -1244,7 +1276,10 @@ exit 0
         herdr.set_tab_label(Some("otter notes"));
         send_report(&herdr.env, labelled_report("otter notes"));
         assert_eq!(herdr.count("tab rename"), 0);
-        assert_eq!(*lock(&LAST_TAB_LABEL), Some("otter notes".into()));
+        assert_eq!(
+            *lock(&LAST_TAB_LABEL),
+            Some(("tab-7".into(), "otter notes".into()))
+        );
     }
 
     #[cfg(unix)]
@@ -1291,15 +1326,79 @@ exit 0
 
     #[cfg(unix)]
     #[test]
-    fn exported_tab_id_skips_the_pane_lookup() {
+    fn pane_get_wins_over_the_exported_tab_id() {
+        // herdr exports HERDR_TAB_ID once at spawn; `pane move` makes it stale.
         let mut herdr = LabelHerdr::new(0, 0);
         herdr.env.tab_id = Some("tab-env".into());
         send_report(&herdr.env, labelled_report("otter notes"));
-        assert_eq!(herdr.count("pane get"), 0, "{:?}", herdr.calls());
-        assert_eq!(herdr.count("tab get tab-env"), 1);
+        assert_eq!(herdr.count("pane get"), 1, "{:?}", herdr.calls());
+        assert_eq!(herdr.count("tab get tab-7"), 1, "{:?}", herdr.calls());
+        assert_eq!(herdr.count("tab get tab-env"), 0, "{:?}", herdr.calls());
+        assert_eq!(
+            herdr.calls().last().map(String::as_str),
+            Some("tab rename tab-7 otter notes")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exported_tab_id_is_the_fallback_when_pane_get_fails() {
+        let mut herdr = LabelHerdr::new(0, 0);
+        herdr.env.tab_id = Some("tab-env".into());
+        let _ = std::fs::remove_file(herdr.dir.join("pane.json"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("pane get"), 1, "{:?}", herdr.calls());
+        assert_eq!(herdr.count("tab get tab-env"), 1, "{:?}", herdr.calls());
         assert_eq!(
             herdr.calls().last().map(String::as_str),
             Some("tab rename tab-env otter notes")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn label_written_to_tab_a_is_not_ours_on_tab_b() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("tab rename"), 1, "{:?}", herdr.calls());
+        assert_eq!(
+            *lock(&LAST_TAB_LABEL),
+            Some(("tab-7".into(), "otter notes".into()))
+        );
+        // The pane moves to tab B, which a user had named the same by hand.
+        herdr.write(
+            "pane.json",
+            r#"{"result":{"pane":{"pane_id":"p1","tab_id":"tab-9"}}}"#,
+        );
+        herdr.set_tab_label(Some("otter notes"));
+        send_report(&herdr.env, labelled_report("otter renamed"));
+        assert_eq!(
+            herdr.count("tab rename"),
+            1,
+            "another tab's label is never ours: {:?}",
+            herdr.calls()
+        );
+        assert_eq!(
+            *lock(&LAST_TAB_LABEL),
+            Some(("tab-7".into(), "otter notes".into()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_label_on_another_tab_is_still_applied_to_a_default_tab() {
+        let herdr = LabelHerdr::new(0, 0);
+        send_report(&herdr.env, labelled_report("otter notes"));
+        herdr.write(
+            "pane.json",
+            r#"{"result":{"pane":{"pane_id":"p1","tab_id":"tab-9"}}}"#,
+        );
+        herdr.set_tab_label(Some("9"));
+        send_report(&herdr.env, labelled_report("otter notes"));
+        assert_eq!(herdr.count("tab rename tab-9 otter notes"), 1);
+        assert_eq!(
+            *lock(&LAST_TAB_LABEL),
+            Some(("tab-9".into(), "otter notes".into()))
         );
     }
 
@@ -1736,12 +1835,15 @@ exit 0
         dir: std::path::PathBuf,
         prev_path: Option<std::ffi::OsString>,
         _env_lock: std::sync::MutexGuard<'static, ()>,
+        _serial: std::sync::MutexGuard<'static, ()>,
     }
 
     #[cfg(unix)]
     impl PathHerdrStub {
         fn install() -> Self {
             use std::os::unix::fs::PermissionsExt;
+            // Same order as every SERIAL fixture: SERIAL first, then the env lock.
+            let serial = lock(&SERIAL);
             let env_lock = crate::storage::lock_test_env();
             let dir = std::env::temp_dir().join(format!(
                 "jcode-herdr-path-stub-{}-{}",
@@ -1772,6 +1874,7 @@ exit 0
                 dir,
                 prev_path,
                 _env_lock: env_lock,
+                _serial: serial,
             }
         }
 
@@ -1923,6 +2026,7 @@ exit 0
             ])
             .env(CHILD, "1")
             .env(LOG, &log)
+            .env(TEST_REPORTER_OPT_IN, "1")
             .env("HERDR_ENV", "1")
             .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
             .env("HERDR_BIN_PATH", "herdr")
@@ -2009,6 +2113,7 @@ exit 0
                 "--nocapture",
             ])
             .env(LOG, &log)
+            .env(TEST_REPORTER_OPT_IN, "1")
             .env("HERDR_ENV", "1")
             .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
             .env("HERDR_BIN_PATH", "herdr")

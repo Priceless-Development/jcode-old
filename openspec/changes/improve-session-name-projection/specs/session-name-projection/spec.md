@@ -35,7 +35,7 @@ Inside a herdr pane, Jcode SHALL include the session display label in its agent 
 
 #### Scenario: Tab label follows the session name
 - **WHEN** a labelled report is sent from a herdr pane
-- **THEN** Jcode resolves the owning tab (`HERDR_TAB_ID`, else `herdr pane get`) and reads its current label with `herdr tab get`
+- **THEN** Jcode resolves the owning tab (`herdr pane get`, else `HERDR_TAB_ID` when `pane get` fails) and reads its current label with `herdr tab get`
 - **AND** Jcode renames the tab with `herdr tab rename` only when that label is herdr's default numeric label (all digits) or the label Jcode last applied
 - **AND** the tab is renamed again only when the label changes, and keeps working after herdr rejected the pane `--message` label
 

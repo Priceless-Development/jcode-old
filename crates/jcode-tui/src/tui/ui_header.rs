@@ -1199,5 +1199,10 @@ mod changelog_borrow_tests {
         // Wide names: every CJK glyph is two cells.
         let text = client_header_text(&"漢".repeat(30), "", None, 15);
         assert!(text.width() <= 15, "{text:?}");
+        // Degenerate widths (a one-column pane) must not panic or overflow.
+        for max in [0, 1] {
+            let text = client_header_text("otter", "🦦", Some("🔌"), max);
+            assert!(text.width() <= max, "{text:?} is wider than {max}");
+        }
     }
 }
