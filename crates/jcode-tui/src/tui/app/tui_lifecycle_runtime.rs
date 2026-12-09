@@ -138,6 +138,14 @@ impl App {
             is_canary,
         );
         self.set_terminal_title_base(session_id, window_title);
+        // Rename, title change and a late remote session id all land here, so
+        // re-project the label to herdr now instead of waiting for a turn.
+        self.terminal_title.borrow_mut().herdr_label = Some(
+            display_title
+                .map(str::to_owned)
+                .unwrap_or_else(|| session_name.clone()),
+        );
+        self.sync_herdr_agent_state();
     }
 
     pub(super) fn reconnect_target_session_id(&self) -> Option<String> {

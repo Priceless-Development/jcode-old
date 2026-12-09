@@ -17,6 +17,8 @@ pub(super) struct TerminalTitleState {
     pub last_sent: String,
     pub last_refresh: Option<Instant>,
     pub last_work: Option<Duration>,
+    /// Session title, else session name: the herdr pane/tab label.
+    pub herdr_label: Option<String>,
 }
 
 pub(super) fn edit_line_counts(message: &DisplayMessage) -> (usize, usize) {
@@ -198,7 +200,12 @@ impl App {
         };
         let status = &crate::config::config().status;
         if herdr_cli_enabled(status) {
-            crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
+            let label = self.terminal_title.borrow().herdr_label.clone();
+            crate::tui::herdr::sync_labeled(
+                herdr_state,
+                self.active_client_session_id(),
+                label.as_deref(),
+            );
         }
         emit_status_transition(
             if self.permission_waiting {
@@ -643,6 +650,101 @@ mod sink_tests {
         assert!(
             calls[0].contains("--state working"),
             "control marker: {calls:?}"
+        );
+    }
+
+    /// Child body: an idle session is renamed twice. Each rename must send one
+    /// report carrying the new label (a `pane rename` call) with no turn
+    /// transition in between.
+    #[cfg(unix)]
+    fn herdr_label_rename_child_body() {
+        let log = std::path::PathBuf::from(jcode_env::var_os(HERDR_CLI_LOG).expect("log path"));
+        let lines = || -> Vec<String> {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        };
+        let wait_for = |needle: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if lines().iter().any(|line| line == needle) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        let mut app = super::super::tests::create_test_app();
+        app.runtime_mode = super::super::AppRuntimeMode::RemoteClient;
+        app.suppress_terminal_title_updates = false;
+        app.is_processing = false;
+
+        app.session.custom_title = Some("Fix login".into());
+        app.update_terminal_title();
+        assert!(
+            wait_for("pane rename pane-test-cli Fix login"),
+            "{:?}",
+            lines()
+        );
+        assert_eq!(
+            lines()
+                .iter()
+                .filter(|l| l.starts_with("pane report-agent"))
+                .count(),
+            1
+        );
+
+        // Same label again: nothing new is sent.
+        app.update_terminal_title();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            lines()
+                .iter()
+                .filter(|l| l.starts_with("pane report-agent"))
+                .count(),
+            1
+        );
+
+        app.session.custom_title = Some("Ship it".into());
+        app.update_terminal_title();
+        assert!(
+            wait_for("pane rename pane-test-cli Ship it"),
+            "{:?}",
+            lines()
+        );
+        let all = lines();
+        let reports: Vec<_> = all
+            .iter()
+            .filter(|l| l.starts_with("pane report-agent"))
+            .collect();
+        assert_eq!(reports.len(), 2, "{all:?}");
+        assert!(
+            reports.iter().all(|l| l.contains("--state idle")),
+            "{all:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_rename_reprojects_label_to_herdr_once() {
+        if jcode_env::var(HERDR_CLI_CHILD).ok().as_deref() == Some("rename") {
+            herdr_label_rename_child_body();
+            return;
+        }
+        let calls = herdr_cli_run_child(
+            "rename",
+            "tui::app::terminal_title::sink_tests::idle_rename_reprojects_label_to_herdr_once",
+            None,
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with("pane rename"))
+                .count(),
+            2,
+            "{calls:?}"
         );
     }
 
