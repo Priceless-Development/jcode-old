@@ -30,3 +30,8 @@ include!("resume/attach_without_local_history.rs");
 include!("resume/different_client_attach.rs");
 include!("resume/live_events_before_history.rs");
 include!("resume/same_client_takeover.rs");
+include!("resume/target_bind_mcp_tools.rs");
+include!("resume/restart_rebind_mcp_tools.rs");
+include!("resume/bound_registry_busy_lock.rs");
+include!("resume/deferred_bound_mcp.rs");
+include!("resume/deferred_mcp_dir.rs");

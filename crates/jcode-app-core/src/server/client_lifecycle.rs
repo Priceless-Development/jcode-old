@@ -131,6 +131,82 @@ use request_watchdog::{
 mod client_event_control;
 use client_event_control::*;
 
+/// Resolve the registry a target-aware subscribe binds to, and whether it must
+/// register MCP tools. The bind moves the connection onto the target agent, so
+/// tools belong on that agent's registry, not the temporary connection registry.
+/// Never block on the agent lock: a busy target mid-turn must not stall the
+/// subscribe (the resume path avoids the same wait). MCP registration runs only
+/// when the target lacks the `mcp` tool, so an existing surface is untouched.
+pub(super) async fn bound_subscribe_registry(
+    agent: &Arc<Mutex<Agent>>,
+    connection_registry: &Registry,
+) -> (Registry, bool, bool) {
+    let (bound_registry, busy) = match agent.try_lock() {
+        Ok(guard) => (guard.registry(), false),
+        Err(_) => (connection_registry.clone(), true),
+    };
+    let has_mcp = bound_registry
+        .tool_names()
+        .await
+        .iter()
+        .any(|name| name == "mcp");
+    (bound_registry, !has_mcp && !busy, busy)
+}
+
+/// Resolve the MCP working dir for a deferred registration. A reported dir goes
+/// through the same rule as handle_subscribe (issue #481); with no report the
+/// bound session's current dir is used.
+pub(super) fn resolve_deferred_mcp_dir(
+    current: Option<&str>,
+    reported: Option<&str>,
+    home: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    match reported {
+        Some(reported) => Some(std::path::PathBuf::from(
+            super::subscribe_working_dir::effective_subscribe_working_dir(current, reported, home),
+        )),
+        None => current.map(std::path::PathBuf::from),
+    }
+}
+
+/// Register MCP tools on a busy target once its agent lock frees. The immediate
+/// subscribe cannot wait (a mid-turn target must not stall it), so the bound
+/// registry is reached from a detached task instead of the connection registry.
+/// Re-checks `mcp` under the lock so an existing surface is never replaced.
+pub(super) fn defer_bound_mcp_registration(
+    agent: Arc<Mutex<Agent>>,
+    event_tx: mpsc::UnboundedSender<ServerEvent>,
+    mcp_pool: Arc<crate::mcp::SharedMcpPool>,
+    session_id: String,
+    reported_working_dir: Option<String>,
+) {
+    tokio::spawn(async move {
+        let agent_guard = agent.lock().await;
+        let registry = agent_guard.registry();
+        // Resolve the MCP dir against the bound session's current dir, the same
+        // rule handle_subscribe applies, so a home-dir report cannot re-pin MCP
+        // config to home (issue #481).
+        let current = agent_guard.working_dir().map(str::to_string);
+        drop(agent_guard);
+        let working_dir = resolve_deferred_mcp_dir(
+            current.as_deref(),
+            reported_working_dir.as_deref(),
+            jcode_env::home_dir().as_deref(),
+        );
+        let has_mcp = registry.tool_names().await.iter().any(|name| name == "mcp");
+        if !has_mcp {
+            registry
+                .register_mcp_tools_for_dir(
+                    Some(event_tx),
+                    Some(mcp_pool),
+                    Some(session_id),
+                    working_dir,
+                )
+                .await;
+        }
+    });
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "client lifecycle wiring spans sessions, swarm state, file state, channels, debug, and runtime coordination"
@@ -1667,17 +1743,28 @@ pub(super) async fn handle_client(
                         )
                         .await;
                         if client_session_id == target_session_id {
+                            let (bound_registry, register_mcp_tools, target_busy) =
+                                bound_subscribe_registry(&agent, &registry).await;
+                            if target_busy {
+                                defer_bound_mcp_registration(
+                                    Arc::clone(&agent),
+                                    client_event_tx.clone(),
+                                    Arc::clone(&mcp_pool),
+                                    client_session_id.clone(),
+                                    subscribe_working_dir.clone(),
+                                );
+                            }
                             handle_subscribe(
                                 id,
                                 subscribe_working_dir,
                                 selfdev,
-                                false,
+                                register_mcp_tools,
                                 &mut client_selfdev,
                                 &client_session_id,
                                 &client_connection_id,
                                 &friendly_name,
                                 &agent,
-                                &registry,
+                                &bound_registry,
                                 swarm_enabled,
                                 &swarm_members,
                                 &swarms_by_id,
