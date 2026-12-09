@@ -7,9 +7,9 @@
 
 ## 3. herdr label
 Depends on 2.
-- [ ] 3.1 Probe: `herdr pane report-agent --help` shows `--message`; run it in a scratch herdr pane to learn whether it shows as a label. Record the result in `design.md`. If no flag fits, use `herdr pane rename`. Verify: recorded command and observed pane readback.
-- [ ] 3.2 Extend `StateReport` and `report_args` with the display label (cell-width truncation), plus usage-error fallback that drops the label and keeps session id. Verify: fake-herdr tests for label present, label dropped after usage error, session id retained.
-- [ ] 3.3 Call `herdr::sync` on rename, title change and late remote session id, not only turn transitions (`terminal_title.rs`). Verify: test where an idle rename emits one report with the new label.
+- [x] 3.1 Probe: `herdr pane report-agent --help` shows `--message`; run it in a scratch herdr pane to learn whether it shows as a label. Record the result in `design.md`. If no flag fits, use `herdr pane rename`. Verify: recorded command and observed pane readback.
+- [x] 3.2 Extend `StateReport` with the display label (cell-width truncation); the label is sent via `pane rename` (+ `tab rename` for single-pane tabs) because `report-agent` has no label flag (see design.md probe results), plus usage-error fallback that drops the label and keeps session id. Verify: fake-herdr tests for label present, label dropped after usage error, session id retained.
+- [x] 3.3 Call `herdr::sync` on rename, title change and late remote session id, not only turn transitions (`terminal_title.rs`). Verify: test where an idle rename emits one report with the new label.
 
 ## 4. herdr-app
 - [ ] 4.1 Probe from a real herdr-app terminal: `env | grep -E 'HERDR|HC_'`, `herdr-app status`. Write the findings and the go/no-go into `design.md`. Verify: the file records observed variables and date. Requires an open herdr-app window; if unavailable, mark blocked and continue 5.
