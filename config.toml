@@ -78,9 +78,9 @@ mouse_capture = true
 debug_socket = false
 emoji = true
 centered = false
-show_thinking = true
+show_thinking = false
 compact_thinking = true
-reasoning_display = "full"
+reasoning_display = "off"
 diagram_mode = "margin"
 markdown_spacing = "document"
 show_link_urls = true
@@ -172,6 +172,13 @@ codemode = false
 profile = "standard"
 tool_profile = "acp"
 
+[status]
+herdr_cli = true
+osc7501 = true
+acp = true
+bell = false
+osc777 = false
+
 [auth]
 trusted_external_sources = []
 trusted_external_source_paths = ["pi_auth_json|/home/nyaptor/dev/personal/pi/agent/auth.json"]
@@ -198,6 +205,7 @@ model_picker_providers = [
     "omni",
     "azure-foundry",
 ]
+hidden_providers = []
 stream_idle_timeout_secs = 180
 max_retries = 8
 retry_backoff_cap_secs = 30
