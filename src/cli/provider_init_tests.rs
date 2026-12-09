@@ -1145,3 +1145,6 @@ fn env_model_for_choice_only_targets_openrouter_slot_runtimes() {
         None
     );
 }
+
+#[path = "provider_init_serverless_tests.rs"]
+mod provider_init_serverless_tests;

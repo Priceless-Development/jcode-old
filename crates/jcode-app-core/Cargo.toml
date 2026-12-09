@@ -44,7 +44,6 @@ toml = "0.8"
 similar = "2"            # diffing for edits
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
@@ -130,6 +129,8 @@ pdf = ["dep:jcode-pdf"]
 test-support = ["jcode-base/test-support"]
 
 [dev-dependencies]
+jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime" }
+jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The application consumes a corpus registered by the executable. Only its
 # own documentation tests need to embed the real corpus directly.

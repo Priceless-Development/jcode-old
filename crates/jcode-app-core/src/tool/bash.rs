@@ -651,8 +651,15 @@ fn configure_non_interactive(command: &mut TokioCommand) {
         command.pre_exec(|| {
             // New session: no controlling tty, own process group (so group
             // kills still work). Ignore failure if already a group leader.
-            let _ = jcode_sys::setsid();
-            Ok(())
+            match jcode_sys::setsid() {
+                Err(error)
+                    if error.raw_os_error() == Some(libc::EPERM)
+                        && jcode_sys::getpgrp() as u32 == std::process::id() =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
         });
     }
 }
@@ -705,6 +712,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         // selects the documented quote handling used with this form.
         cmd.args(["/D", "/S", "/C"])
             .raw_arg(format!("\"{cmd_str}\""));
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
     #[cfg(not(windows))]
@@ -713,6 +721,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         cmd.arg("-c").arg(cmd_str);
         configure_tool_scratch(&mut cmd);
         configure_non_interactive(&mut cmd);
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
 }
@@ -751,6 +760,7 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
     if let Some(dir) = tool_scratch_dir() {
         cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
     }
+    jcode_env::apply(&mut cmd);
     cmd
 }
 
@@ -896,39 +906,9 @@ impl Tool for BashTool {
     }
 }
 
-const FILE_EDIT_HINT: &str = "Note: this command edits files in place. Next time use `edit` \
-(exact replacements, all-or-nothing, pass `edits` for several) or `apply_patch` \
-(multi-file patches). They fail loudly on a missed match \
-instead of silently writing nothing, and show a reviewable diff.";
-
-/// Detect shell commands that rewrite source files in place, where a missed
-/// match silently does nothing. The command still runs, the agent is nudged.
-fn file_edit_hint(command: &str) -> Option<&'static str> {
-    let compact: String = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    let sed_in_place = compact.split(['|', ';', '&']).any(|segment| {
-        let mut words = segment.split_whitespace();
-        words.next() == Some("sed")
-            && words.any(|word| {
-                word == "--in-place"
-                    || word.starts_with("--in-place=")
-                    || (word.starts_with('-') && !word.starts_with("--") && word[1..].contains('i'))
-            })
-    });
-    let perl_in_place = compact
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|pair| pair[0] == "perl" && pair[1].starts_with('-') && pair[1].contains('i'));
-    let script_rewrite = (compact.contains("python") || compact.contains("node "))
-        && (compact.contains(".replace(") || compact.contains("re.sub("))
-        && (compact.contains(",'w')")
-            || compact.contains(",\"w\")")
-            || compact.contains(", 'w')")
-            || compact.contains(", \"w\")")
-            || compact.contains("write_text(")
-            || compact.contains("writeFileSync("));
-    (sed_in_place || perl_in_place || script_rewrite).then_some(FILE_EDIT_HINT)
-}
+#[path = "bash_file_edit_hint.rs"]
+mod bash_file_edit_hint;
+use bash_file_edit_hint::file_edit_hint;
 
 #[cfg(test)]
 #[path = "bash_file_edit_hint_tests.rs"]

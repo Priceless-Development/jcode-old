@@ -154,7 +154,7 @@ fn exchange_bounded(
     }
     #[cfg(unix)]
     {
-        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        use std::os::unix::process::CommandExt;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -238,12 +238,11 @@ fn exchange_bounded(
             }
         })();
         if result.is_err() {
-            if own_process_group {
-                if let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
-                    && error.raw_os_error() != Some(libc::ESRCH)
-                {
-                    crate::logging::warn("private transport process group cleanup failed");
-                }
+            if own_process_group
+                && let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn("private transport process group cleanup failed");
             }
             match child.kill() {
                 Ok(()) => {}

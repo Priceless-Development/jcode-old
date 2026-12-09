@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
@@ -568,107 +568,9 @@ pub fn parse_login_provider_selection_input(
         })
 }
 
-pub fn render_login_provider_selection_menu(
-    heading: &str,
-    providers: &[LoginProviderDescriptor],
-    status: &auth::AuthStatus,
-) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::new();
-    let _ = writeln!(out, "{heading}");
-    let _ = writeln!(out);
-
-    let detected = providers
-        .iter()
-        .copied()
-        .filter_map(|provider| {
-            let assessment = status.assessment_for_provider(provider);
-            (assessment.state != auth::AuthState::NotConfigured).then(|| {
-                format!(
-                    "  - {}: {}",
-                    provider.display_name,
-                    login_provider_detection_detail(provider, &assessment)
-                )
-            })
-        })
-        .collect::<Vec<_>>();
-
-    if detected.is_empty() {
-        let _ = writeln!(out, "Autodetected auth: none found yet.");
-    } else {
-        let _ = writeln!(out, "Autodetected auth:");
-        for line in detected {
-            let _ = writeln!(out, "{line}");
-        }
-    }
-
-    let _ = writeln!(out);
-    for (index, provider) in providers.iter().copied().enumerate() {
-        let assessment = status.assessment_for_provider(provider);
-        let _ = writeln!(
-            out,
-            "  {}. {:<22} [{:<15}] - {}",
-            index + 1,
-            provider.display_name,
-            login_provider_state_badge(provider, assessment.state),
-            provider.menu_detail
-        );
-    }
-
-    let recommended = providers
-        .iter()
-        .filter(|provider| provider.recommended)
-        .map(|provider| provider.display_name)
-        .collect::<Vec<_>>();
-    if !recommended.is_empty() {
-        let _ = writeln!(out);
-        let _ = writeln!(
-            out,
-            "  Recommended if you have a subscription: {}.",
-            recommended.join(", ")
-        );
-    }
-
-    let _ = writeln!(out);
-    let _ = writeln!(out, "  Skip: press Enter, or type `skip`.");
-    out
-}
-
-fn login_provider_state_badge(
-    provider: LoginProviderDescriptor,
-    state: auth::AuthState,
-) -> &'static str {
-    match state {
-        auth::AuthState::Available => {
-            if matches!(provider.target, LoginProviderTarget::AutoImport) {
-                "detected"
-            } else {
-                "configured"
-            }
-        }
-        auth::AuthState::Expired => "needs attention",
-        auth::AuthState::NotConfigured => "not configured",
-    }
-}
-
-fn login_provider_detection_detail(
-    provider: LoginProviderDescriptor,
-    assessment: &auth::ProviderAuthAssessment,
-) -> String {
-    match assessment.state {
-        auth::AuthState::Available => {
-            let prefix = if matches!(provider.target, LoginProviderTarget::AutoImport) {
-                "detected"
-            } else {
-                "configured"
-            };
-            format!("{}: {}", prefix, assessment.method_detail)
-        }
-        auth::AuthState::Expired => format!("needs attention: {}", assessment.method_detail),
-        auth::AuthState::NotConfigured => "not configured".to_string(),
-    }
-}
+#[path = "login_provider_menu.rs"]
+mod login_provider_menu;
+pub use login_provider_menu::render_login_provider_selection_menu;
 
 struct AutoProviderAvailability {
     auth_status: auth::AuthStatus,
@@ -1465,6 +1367,9 @@ pub async fn init_provider_for_run(
     model: Option<&str>,
     allow_login_bootstrap: bool,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
     init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
 }
 
@@ -1474,21 +1379,58 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
-    {
-        return Ok(Arc::new(
-            crate::serverless_client::ServerlessGatewayProvider::from_env()?,
-        ));
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
     }
     init_provider_with_options(choice, model, true, false, true).await
+}
+
+/// Check runtime intent before any local provider or saved route is consulted.
+/// A missing grant is a failed cloud bootstrap, never permission to run locally.
+fn gateway_provider_if_requested(
+    model: Option<&str>,
+) -> Result<Option<Arc<dyn provider::Provider>>> {
+    let grant = match jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV) {
+        Ok(grant) => Some(grant),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("Serverless grant is not valid Unicode")
+        }
+    };
+    let requested = jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
+        .map(|runtime| runtime.trim().eq_ignore_ascii_case("serverless"))
+        .unwrap_or(false)
+        || grant
+            .as_deref()
+            .is_some_and(|grant| !grant.trim().is_empty());
+    if !requested {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        grant
+            .as_deref()
+            .is_some_and(|grant| !grant.trim().is_empty()),
+        "Serverless runtime requires a gateway grant, refusing local provider initialization"
+    );
+    let gateway: Arc<dyn provider::Provider> =
+        Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
+    if let Some(model) = model.filter(|model| !model.trim().is_empty())
+        && model != gateway.model()
+    {
+        gateway.set_model(model).with_context(|| format!(
+                "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
+            ))?;
+    }
+    Ok(Some(gateway))
 }
 
 pub async fn init_provider_quiet(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
     init_provider_with_options(choice, model, false, true, false).await
 }
 

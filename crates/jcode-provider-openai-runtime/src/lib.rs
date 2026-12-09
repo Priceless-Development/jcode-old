@@ -390,20 +390,10 @@ impl PersistentWsState {
 mod ws_input;
 use ws_input::*;
 
-fn persistent_ws_idle_needs_healthcheck(idle_for: Duration) -> bool {
-    idle_for >= Duration::from_secs(WEBSOCKET_PERSISTENT_HEALTHCHECK_IDLE_SECS)
-}
-
-fn idle_requires_reconnect_with(threshold_secs: Option<u64>, idle_for: Duration) -> bool {
-    match threshold_secs {
-        Some(secs) => idle_for >= Duration::from_secs(secs),
-        None => false,
-    }
-}
-
-fn persistent_ws_idle_requires_reconnect(idle_for: Duration) -> bool {
-    idle_requires_reconnect_with(*WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS, idle_for)
-}
+mod ws_idle_policy;
+#[cfg(test)]
+use ws_idle_policy::idle_requires_reconnect_with;
+use ws_idle_policy::{persistent_ws_idle_needs_healthcheck, persistent_ws_idle_requires_reconnect};
 
 async fn emit_connection_phase(
     tx: &mpsc::Sender<Result<StreamEvent>>,
@@ -786,7 +776,10 @@ impl OpenAIProvider {
             CHATGPT_WEB_MODEL.to_string()
         } else {
             jcode_env::var("JCODE_OPENAI_MODEL")
-                .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+                .unwrap_or_else(|_| {
+                    jcode_base::provider::get_best_available_openai_model_for_scope(&catalog_scope)
+                        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+                })
                 .trim()
                 .to_string()
         };
@@ -1472,3 +1465,9 @@ mod tests;
 
 #[cfg(test)]
 mod account_binding_tests;
+
+mod tenant;
+pub use tenant::TenantOpenAIProvider;
+
+#[cfg(test)]
+mod tenant_native_tests;

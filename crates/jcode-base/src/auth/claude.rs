@@ -330,9 +330,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
     }
 
     if relabel_accounts(&mut auth) {
-        crate::logging::info(
-            "Renaming Claude accounts to animal labels (claude-otter, claude-fox, ...)",
-        );
+        crate::logging::info("Migrating legacy Claude account labels");
         save_auth_file(&auth)?;
     }
 
@@ -783,7 +781,7 @@ fn load_claude_code_keychain_credentials() -> Option<ClaudeCredentials> {
 #[cfg(target_os = "macos")]
 fn read_claude_code_keychain_blob() -> Option<String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Duration;
 
     let mut child = jcode_env::command("/usr/bin/security")
@@ -856,7 +854,7 @@ pub fn native_credentials_present() -> bool {
 /// reading (and therefore without unlocking/prompting for) its secret value.
 #[cfg(target_os = "macos")]
 fn claude_code_keychain_item_exists() -> bool {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     jcode_env::command("/usr/bin/security")
         .args(["find-generic-password", "-s", CLAUDE_CODE_KEYCHAIN_SERVICE])
         .stdin(Stdio::null())

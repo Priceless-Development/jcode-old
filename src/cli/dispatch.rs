@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::io::IsTerminal;
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 use super::args::{
@@ -36,7 +36,27 @@ fn optional_env(key: &str) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
+fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result<()> {
+    anyhow::ensure!(
+        !required || serverless,
+        "--require-serverless-context requires --serverless and cannot use local inference"
+    );
+    Ok(())
+}
+
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(Command::ApiBridge {
+        require_serverless_context,
+        ..
+    }) = &args.command
+    {
+        validate_serverless_context_guard(
+            *require_serverless_context,
+            args.serverless && !args.no_serverless,
+        )?;
+    }
     arm_debug_client_parent_death_signal();
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
@@ -120,12 +140,14 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.no_serverless {
         crate::serverless_client::clear_serverless_env();
     }
-    if args.serverless && optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
-        // Lets the TUI label the session as serverless in the overscroll line.
+    if args.serverless {
+        // Explicit cloud intent wins over a saved/inherited local runtime.
         crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
     }
-    if args.serverless && args.socket.is_none() {
-        if let Some(ssh_host) = args.serverless_host.as_deref() {
+    let headless_serverless_run =
+        args.serverless && matches!(&args.command, Some(Command::Run { .. }));
+    if args.serverless && (args.socket.is_none() || headless_serverless_run) {
+        if !headless_serverless_run && let Some(ssh_host) = args.serverless_host.as_deref() {
             let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
             args.socket = Some(sock);
         } else {
@@ -149,44 +171,77 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // its own socket, booted with the grant so its provider routes
             // turns to the gateway. `startup` already applied `--socket`, so
             // point the client at the per-run socket here.
-            let sock = format!("/tmp/jcode-serverless-{}.sock", std::process::id());
-            server::set_socket_path(&sock);
-            args.socket = Some(sock);
+            if args.socket.is_none() {
+                let sock = format!("/tmp/jcode-serverless-{}.sock", std::process::id());
+                server::set_socket_path(&sock);
+                args.socket = Some(sock);
+            }
             SERVERLESS_SERVER_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::startup_profile::mark("serverless_exchange_spawned");
-            // The exchange (~850ms on a grant cache miss) and server boot run
-            // in the background so the TUI renders immediately; it shows the
-            // server as starting and connects once the socket is up.
-            let provider = args.provider.clone();
+            // Interactive launches run exchange and boot in the background so
+            // the TUI paints immediately. API bridges await this same startup
+            // before accepting clients.
+            #[cfg(unix)]
+            let interactive_background_boot = !headless_serverless_run
+                && !matches!(&args.command, Some(Command::ApiBridge { .. }));
+            #[cfg(not(unix))]
+            let interactive_background_boot = !headless_serverless_run;
+            let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
-            tokio::spawn(async move {
+            let startup = async move {
                 let started = std::time::Instant::now();
-                if let Err(error) = crate::serverless_client::bootstrap_serverless_tui_env(
+                crate::serverless_client::bootstrap_serverless_tui_env(
                     &gateway_url,
                     provider.as_arg_value(),
                 )
                 .await
-                {
-                    crate::logging::warn(&format!("serverless grant exchange failed: {error:#}"));
-                    return;
-                }
+                .context("serverless grant exchange failed")?;
                 crate::logging::info(&format!(
                     "[TIMING] serverless grant ready: {}ms",
                     started.elapsed().as_millis()
                 ));
-                if let Err(error) =
-                    spawn_owned_server(&provider, model.as_deref(), provider_profile.as_deref())
-                        .await
-                {
-                    crate::logging::warn(&format!("serverless server failed to start: {error:#}"));
-                    return;
+                // Headless turns run through the gateway provider in-process.
+                // Do not boot a daemon unless a tool explicitly needs one.
+                if !headless_serverless_run {
+                    // Interactive launches boot this after the TUI owns the
+                    // terminal, so a stderr notice would be drawn over it.
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        provider_profile.as_deref(),
+                        !interactive_background_boot,
+                    )
+                    .await
+                    .context("serverless server failed to start")?;
                 }
                 crate::logging::info(&format!(
-                    "[TIMING] serverless server ready: {}ms",
+                    "[TIMING] serverless runtime ready: {}ms",
                     started.elapsed().as_millis()
                 ));
-            });
+                Ok::<_, anyhow::Error>(())
+            };
+            // API bridges and headless runs have no first-paint requirement.
+            // Await gateway readiness and propagate errors before accepting any
+            // inference work. Never race bootstrap with a local initializer.
+            #[cfg(unix)]
+            let await_startup =
+                headless_serverless_run || matches!(&args.command, Some(Command::ApiBridge { .. }));
+            #[cfg(not(unix))]
+            let await_startup = headless_serverless_run;
+            if await_startup {
+                await_serverless_startup(startup).await?;
+                SERVERLESS_SERVER_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                crate::server_spawn::BACKGROUND_STARTUP.begin();
+                tokio::spawn(async move {
+                    let result = await_serverless_startup(startup).await;
+                    if let Err(error) = &result {
+                        crate::logging::warn(&format!("serverless startup failed: {error:#}"));
+                    }
+                    crate::server_spawn::BACKGROUND_STARTUP.finish(result);
+                });
+            }
         }
     }
     if let Some(threshold) = args.mcp_tools_token_threshold {
@@ -249,21 +304,30 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             tui_launch::run_client().await?;
         }
         #[cfg(unix)]
-        Some(Command::ApiBridge { api_socket, stdio }) => {
-            if stdio {
-                crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
+        Some(Command::ApiBridge {
+            api_socket,
+            stdio,
+            require_serverless_context,
+        }) => {
+            validate_serverless_context_guard(require_serverless_context, args.serverless)?;
+            if stdio || args.serverless {
+                if stdio {
+                    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+                }
+                // Explicit sockets and SSH tunnels must also fail closed:
+                // absence of a remote daemon never permits local inference.
+                prepare_api_daemon(
+                    args.serverless,
+                    server_is_running(),
                     spawn_server(
                         &args.provider,
                         args.model.as_deref(),
                         args.provider_profile.as_deref(),
                     ),
                 )
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("api --stdio: timed out starting the jcode server")
-                })??;
+                .await?;
+            }
+            if stdio {
                 jcode_harness_api_server::run_bridge_stdio(
                     jcode_harness_api_server::legacy_socket_path(),
                 )
@@ -275,18 +339,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // Starting it here turns "connection refused, good luck" into a
             // working socket.
             //
-            // Best-effort on purpose: a spawn can legitimately fail while a
+            // Local mode is best-effort: a spawn can legitimately fail while a
             // usable daemon exists (another build already holds the runtime
             // dir, say). Aborting then would leave the SDK with no endpoint
             // over a daemon that was fine, so report and listen anyway. If the
             // daemon really is absent, per-client dials fail with a message
             // naming the socket, which is the smaller and more accurate error.
-            if let Err(error) = spawn_server(
-                &args.provider,
-                args.model.as_deref(),
-                args.provider_profile.as_deref(),
-            )
-            .await
+            if !args.serverless
+                && let Err(error) = spawn_server(
+                    &args.provider,
+                    args.model.as_deref(),
+                    args.provider_profile.as_deref(),
+                )
+                .await
             {
                 eprintln!("api-bridge: could not start the jcode server: {error:#}");
                 eprintln!("api-bridge: continuing; an already-running server will still be used");
@@ -1198,8 +1263,9 @@ pub(crate) use server_lifecycle::{
     maybe_prompt_server_bootstrap_login, server_is_running, spawn_server, wait_for_resuming_server,
 };
 use server_lifecycle::{
-    register_on_demand_server_spawner_for_run, run_server_keepalive, spawn_owned_server,
-    spawn_server_with_executable, wait_for_existing_reload_server,
+    register_on_demand_server_spawner_for_run, run_server_keepalive,
+    spawn_owned_server_with_announce, spawn_server_with_executable,
+    wait_for_existing_reload_server,
 };
 #[cfg(all(test, unix))]
 use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
@@ -1218,7 +1284,13 @@ pub(crate) fn should_default_to_serverless(
     has_socket: bool,
     default_enabled: impl FnOnce() -> bool,
 ) -> bool {
-    !explicit_serverless && !no_serverless && !has_command && !has_socket && default_enabled()
+    crate::session_policy::should_default_to_serverless(
+        explicit_serverless,
+        no_serverless,
+        has_command,
+        has_socket,
+        default_enabled,
+    )
 }
 
 /// Set when a `--serverless` launch is starting its owned server in the
@@ -1237,4 +1309,32 @@ fn serverless_default_enabled() -> bool {
             .serverless
             .unwrap_or(false),
     }
+}
+
+/// A serverless API endpoint must never poll the local daemon spawner.
+#[cfg(unix)]
+async fn prepare_api_daemon(
+    serverless: bool,
+    ready: impl std::future::Future<Output = bool>,
+    spawn_local: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    if serverless {
+        if !ready.await {
+            anyhow::bail!(
+                "api: serverless daemon is unavailable, refusing to start a local daemon"
+            );
+        }
+        return Ok(());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
+        .await
+        .context("api --stdio: timed out starting the jcode server")?
+}
+
+async fn await_serverless_startup(
+    startup: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), startup)
+        .await
+        .context("serverless: timed out preparing the gateway runtime")?
 }
