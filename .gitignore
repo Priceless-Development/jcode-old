@@ -20,3 +20,6 @@ captures/
 /*.avif
 /*.mp4
 /*.png
+
+# Local suggestion log (scope-check fallback)
+/ideas.md

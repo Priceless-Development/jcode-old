@@ -1,0 +1,11 @@
+schema: spec-driven
+created: 2026-12-08
+goal: Topical session titles outside the process, and per-run reasoning effort for jcode run
+affected_areas:
+  - jcode-session-types title
+  - jcode-base process_title
+  - jcode-app-core TodoWrite schema
+  - jcode CLI session and run commands
+  - dots to-mux-lib (cross-repo)
+x-tracker: PER-125
+x-issues: [PER-115, PER-8]

@@ -456,6 +456,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             message,
             json,
             ndjson,
+            effort,
         }) => {
             register_on_demand_server_spawner_for_run(
                 args.provider,
@@ -467,6 +468,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 args.model.as_deref(),
                 args.resume.as_deref(),
                 &message,
+                effort.as_deref(),
                 json,
                 ndjson,
             )
@@ -635,6 +637,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 clear,
                 json,
             } => commands::run_session_rename_command(&session, name.as_deref(), clear, json)?,
+            SessionCommand::Title {
+                session,
+                json,
+                max_cells,
+            } => commands::run_session_title_command(&session, json, max_cells)?,
         },
         Some(Command::Ambient(subcmd)) => {
             commands::run_ambient_command(map_ambient_subcommand(subcmd)).await?;

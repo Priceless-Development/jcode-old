@@ -1545,6 +1545,44 @@ pub fn run_session_rename_command(
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+struct SessionTitleOutput {
+    session_id: String,
+    title: Option<String>,
+    description: Option<String>,
+}
+
+fn session_title_output(session_ref: &str, max_cells: Option<usize>) -> Result<SessionTitleOutput> {
+    let resolved_id = session::find_session_by_name_or_id(session_ref)?;
+    let title = crate::process_title::terminal_display_title_for_id(&resolved_id).map(|title| {
+        match max_cells {
+            Some(max) => crate::process_title::fit_cells(&title, max),
+            None => title,
+        }
+    });
+    let description = crate::todo::load_session_todo_summary(&resolved_id).user_intention;
+    Ok(SessionTitleOutput {
+        session_id: resolved_id,
+        title,
+        description,
+    })
+}
+
+pub fn run_session_title_command(
+    session_ref: &str,
+    json: bool,
+    max_cells: Option<usize>,
+) -> Result<()> {
+    let output = session_title_output(session_ref, max_cells)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else if let Some(title) = output.title {
+        println!("{title}");
+    }
+
+    Ok(())
+}
+
 pub enum MemorySubcommand {
     List {
         scope: String,
@@ -1824,6 +1862,7 @@ struct RunCommandReport {
     model: String,
     text: String,
     usage: crate::agent::TokenUsage,
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -2323,6 +2362,7 @@ pub async fn run_single_message_command(
     model: Option<&str>,
     resume_session: Option<&str>,
     message: &str,
+    effort: Option<&str>,
     emit_json: bool,
     emit_ndjson: bool,
 ) -> Result<()> {
@@ -2360,12 +2400,26 @@ pub async fn run_single_message_command(
         wait_for_cold_cache_mcp_tools(&registry).await;
     }
     let mut agent = crate::agent::Agent::new(provider.clone(), registry);
-    if let Err(error) = restore_agent_session_if_requested(&mut agent, resume_session) {
+    if let Err(error) = prepare_run_agent(&mut agent, resume_session, effort) {
         agent.mark_closed();
         return Err(error);
     }
 
     run_single_message_with_agent(&mut agent, provider, message, emit_json, emit_ndjson).await
+}
+
+/// Restore `--resume` and apply `--effort` before the first turn. No request is
+/// sent on error. On error the caller must `mark_closed`.
+fn prepare_run_agent(
+    agent: &mut crate::agent::Agent,
+    resume_session: Option<&str>,
+    effort: Option<&str>,
+) -> Result<()> {
+    restore_agent_session_if_requested(agent, resume_session)?;
+    if let Some(level) = effort {
+        agent.set_reasoning_effort(level)?;
+    }
+    Ok(())
 }
 
 /// Provider id for `jcode run --json`/`--ndjson` output.
@@ -2391,6 +2445,21 @@ fn run_report_provider_name(
     name.to_string()
 }
 
+fn run_command_report(
+    agent: &crate::agent::Agent,
+    provider: &dyn crate::provider::Provider,
+    text: String,
+) -> RunCommandReport {
+    RunCommandReport {
+        session_id: agent.session_id().to_string(),
+        provider: run_report_provider_name(provider, agent.session_provider_key().as_deref()),
+        model: provider.model(),
+        text,
+        usage: agent.last_usage().clone(),
+        reasoning_effort: provider.reasoning_effort(),
+    }
+}
+
 async fn run_single_message_with_agent(
     agent: &mut crate::agent::Agent,
     provider: std::sync::Arc<dyn crate::provider::Provider>,
@@ -2406,16 +2475,7 @@ async fn run_single_message_with_agent(
         let _runtime_activity = crate::runtime_activity::global().try_enter()?;
         if emit_json {
             let text = run_single_message_command_capture_with_auto_poke(agent, message).await?;
-            let report = RunCommandReport {
-                session_id: agent.session_id().to_string(),
-                provider: run_report_provider_name(
-                    provider.as_ref(),
-                    agent.session_provider_key().as_deref(),
-                ),
-                model: provider.model(),
-                text,
-                usage: agent.last_usage().clone(),
-            };
+            let report = run_command_report(agent, provider.as_ref(), text);
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if emit_ndjson {
             run_single_message_command_ndjson(agent, provider, message).await?;
@@ -2833,6 +2893,33 @@ fn restore_agent_session_if_requested(
     Ok(())
 }
 
+fn ndjson_done_event(
+    session_id: &str,
+    provider_name: &str,
+    provider: &dyn crate::provider::Provider,
+    state: &NdjsonRunState,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type": "done",
+        "session_id": session_id,
+        "provider": provider_name,
+        "model": provider.model(),
+        "text": state.text,
+        "usage": state.usage,
+        "upstream_provider": state.upstream_provider,
+        "connection_type": state.connection_type,
+        "connection_phase": state.connection_phase,
+        "status_detail": state.status_detail,
+        "requested_service_tier": state.requested_service_tier,
+        "reported_service_tier": state.served_service_tier,
+        "service_tier_report_status": state.service_tier_report_status(),
+        // Retained for compatibility; this is provider-reported
+        // metadata, not independently verified serving evidence.
+        "served_service_tier": state.served_service_tier,
+        "reasoning_effort": provider.reasoning_effort(),
+    })
+}
+
 async fn run_single_message_command_ndjson(
     agent: &mut crate::agent::Agent,
     provider: std::sync::Arc<dyn crate::provider::Provider>,
@@ -3080,24 +3167,7 @@ async fn run_single_message_command_ndjson(
         Ok(()) => {
             write_json_line(
                 &mut stdout,
-                &serde_json::json!({
-                    "type": "done",
-                    "session_id": session_id,
-                    "provider": provider_name,
-                    "model": provider.model(),
-                    "text": state.text,
-                    "usage": state.usage,
-                    "upstream_provider": state.upstream_provider,
-                    "connection_type": state.connection_type,
-                    "connection_phase": state.connection_phase,
-                    "status_detail": state.status_detail,
-                    "requested_service_tier": state.requested_service_tier,
-                    "reported_service_tier": state.served_service_tier,
-                    "service_tier_report_status": state.service_tier_report_status(),
-                    // Retained for compatibility; this is provider-reported
-                    // metadata, not independently verified serving evidence.
-                    "served_service_tier": state.served_service_tier,
-                }),
+                &ndjson_done_event(&session_id, &provider_name, provider.as_ref(), &state),
             )?;
             Ok(())
         }
@@ -3144,3 +3214,7 @@ use model_routes::*;
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_title_tests.rs"]
+mod session_title_tests;

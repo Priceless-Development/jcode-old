@@ -33,6 +33,20 @@ pub(crate) enum SessionCommand {
         #[arg(long)]
         json: bool,
     },
+
+    /// Print a saved session's resolved title (read-only)
+    Title {
+        /// Session ID or memorable short name, e.g. fox
+        session: String,
+
+        /// Emit {session_id, title, description} as JSON
+        #[arg(long)]
+        json: bool,
+
+        /// Fit the title to at most N display cells
+        #[arg(long, value_name = "N", value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        max_cells: Option<usize>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

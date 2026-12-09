@@ -222,6 +222,10 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
 
+        /// Reasoning effort for this run, applied after session restore and before the first turn
+        #[arg(long, value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// The message to send
         message: String,
     },

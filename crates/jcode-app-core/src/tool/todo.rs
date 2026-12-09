@@ -1127,7 +1127,7 @@ impl Tool for TodoTool {
                     "properties": {
                         "title": {
                             "type": "string",
-                            "description": "Session name, 2-5 specific words. Set when creating the plan."
+                            "description": "`<topic>: <activity>`, about 30 cells max, e.g. `terminal-bench: setup`. Update when focus changes."
                         },
                         "user_intention": {
                             "type": "string"
