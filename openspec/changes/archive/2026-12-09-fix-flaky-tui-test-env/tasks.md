@@ -14,5 +14,5 @@
 
 ## 4. Close
 
-- [ ] 4.1 Commit only the two test files and this change, as `test(tui): stop clipboard stubs and handterm test leaking env into parallel tests`, with the configured Git identity. Leave other agents' uncommitted files alone. Push to `origin` only (fork). Do not open an upstream PR.
-- [ ] 4.2 Archive the change after 3.1 passes.
+- [x] 4.1 Commit only the two test files and this change, as `test(tui): stop clipboard stubs and handterm test leaking env into parallel tests`, with the configured Git identity. Leave other agents' uncommitted files alone. Push to `origin` only (fork). Do not open an upstream PR.
+- [x] 4.2 Archive the change after 3.1 passes.
