@@ -1,8 +1,56 @@
 use super::*;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
 
+/// Redirects `JCODE_HOME` to a temp dir so registry saves never touch the
+/// real `~/.jcode/devices.json`. `pair_device`, `generate_pairing_code` and
+/// `validate_code` persist as a side effect.
+struct IsolatedHome {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Option<std::ffi::OsString>,
+    temp: tempfile::TempDir,
+}
+
+impl IsolatedHome {
+    fn new() -> Self {
+        let lock = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().expect("temp dir");
+        let previous = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        Self {
+            _lock: lock,
+            previous,
+            temp,
+        }
+    }
+}
+
+impl Drop for IsolatedHome {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(prev) => crate::env::set_var("JCODE_HOME", prev),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+}
+
+/// Regression: registry tests must persist under `JCODE_HOME`, never the
+/// user's real `devices.json`.
+#[test]
+fn test_device_registry_saves_only_under_jcode_home() {
+    let home = IsolatedHome::new();
+    let mut registry = DeviceRegistry::default();
+    registry.pair_device("iso-1".to_string(), "Iso".to_string(), None);
+
+    let path = home.temp.path().join("devices.json");
+    assert!(path.exists(), "devices.json must be written under JCODE_HOME");
+    let loaded = DeviceRegistry::load();
+    assert_eq!(loaded.devices.len(), 1);
+    assert_eq!(loaded.devices[0].id, "iso-1");
+}
+
 #[test]
 fn test_device_registry_pairing() {
+    let _home = IsolatedHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Generate pairing code
@@ -20,6 +68,7 @@ fn test_device_registry_pairing() {
 
 #[test]
 fn test_device_registry_token_auth() {
+    let _home = IsolatedHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Pair a device
@@ -40,6 +89,7 @@ fn test_device_registry_token_auth() {
 
 #[test]
 fn test_device_re_pairing() {
+    let _home = IsolatedHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Pair same device twice
@@ -136,6 +186,7 @@ fn test_find_header_end() {
 
 #[test]
 fn test_authorize_ws_device_valid_token() {
+    let _home = IsolatedHome::new();
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
@@ -146,6 +197,7 @@ fn test_authorize_ws_device_valid_token() {
 
 #[test]
 fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
+    let _home = IsolatedHome::new();
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
