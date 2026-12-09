@@ -392,9 +392,8 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     let expanded_prompt = app
         .current_skills_snapshot()
         .resolve_invocation(&prepared.expanded)
-        .and_then(|invocation| invocation.prompt)
-        .unwrap_or(trailing_prompt)
-        .to_string();
+        .and_then(|invocation| invocation.argument_message())
+        .unwrap_or_else(|| crate::skill::skill_argument_message(&skill_name, trailing_prompt));
     submit_prepared_remote_input(
         app,
         remote,
@@ -1045,6 +1044,56 @@ mod ssh_slash_tests {
                 );
                 assert!(!app.pending_turn);
             }
+        });
+    }
+
+    /// Remote clients send the skill name out of band and only the trailing
+    /// prompt as content. That prompt must be labelled, or the daemon receives
+    /// a bare word like `session-title-and-run-effort` and asks for the task.
+    #[test]
+    fn remote_skill_invocation_sends_labelled_argument_and_active_skill() {
+        let mut app = app_mod::tests::create_test_app();
+        app.is_remote = true;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let skill_dir = temp.path().join(".jcode/skills/apply-arg");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: apply-arg\ndescription: Remote argument regression skill\n---\nApply the change named by <id>.\n",
+        )
+        .expect("write skill");
+        app.session.working_dir = Some(temp.path().to_string_lossy().to_string());
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            use tokio::io::AsyncBufReadExt;
+            let mut remote = RemoteConnection::dummy();
+            remote.mark_history_loaded();
+            let mut peer = tokio::io::BufReader::new(remote.take_dummy_peer().unwrap());
+            submit_remote_slash_input(
+                &mut app,
+                &mut remote,
+                input::PreparedInput {
+                    raw_input: "/apply-arg session-title-and-run-effort".to_string(),
+                    expanded: "/apply-arg session-title-and-run-effort".to_string(),
+                    images: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            let mut line = String::new();
+            tokio::time::timeout(std::time::Duration::from_secs(1), peer.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["type"], "message", "{line}");
+            assert_eq!(
+                request["content"],
+                "Run skill /apply-arg with argument: session-title-and-run-effort",
+                "{line}"
+            );
+            assert_eq!(request["active_skill"], "apply-arg", "{line}");
         });
     }
 }
