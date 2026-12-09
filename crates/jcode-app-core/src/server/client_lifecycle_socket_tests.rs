@@ -116,6 +116,125 @@ async fn sdk_socket_configure_list_callback_and_busy_rejection() {
 }
 
 #[tokio::test]
+async fn target_aware_subscribe_registers_mcp_on_bound_session_over_socket() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let provider: Arc<dyn Provider> = Arc::new(SdkCallbackProvider::default());
+    let target_session_id = "session_socket_target_mcp";
+    // Bound agent starts without `mcp`, like a session rebuilt after restart.
+    let bound_registry = Registry::new(provider.clone()).await;
+    let bound_agent = Arc::new(Mutex::new({
+        let mut session = crate::session::Session::create_with_id(
+            target_session_id.to_string(),
+            None,
+            None,
+        );
+        session.model = Some("mock".to_string());
+        session.replace_messages(Vec::new());
+        Agent::new_with_session(provider.clone(), bound_registry.clone(), session, None)
+    }));
+    assert!(
+        !bound_registry.tool_names().await.iter().any(|n| n == "mcp"),
+        "precondition: bound registry must start without mcp"
+    );
+    let sessions: SessionAgents = Arc::new(crate::server::SessionManager::from_agents(
+        HashMap::from([(target_session_id.to_string(), Arc::clone(&bound_agent))]),
+    ));
+    let global_session_id = Arc::new(RwLock::new(String::new()));
+    let client_count = Arc::new(RwLock::new(0usize));
+    let client_connections = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
+    let shared_context = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_coordinators = Arc::new(RwLock::new(HashMap::new()));
+    let file_touch = FileTouchService::new();
+    let channel_subscriptions = Arc::new(RwLock::new(HashMap::new()));
+    let channel_subscriptions_by_session = Arc::new(RwLock::new(HashMap::new()));
+    let client_debug_state = Arc::new(RwLock::new(ClientDebugState::default()));
+    let (_debug_response_tx, _) = broadcast::channel(8);
+    let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
+    let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (swarm_event_tx, _) = broadcast::channel(8);
+    let (_global_event_tx, _) = broadcast::channel(8);
+    let global_is_processing = Arc::new(RwLock::new(false));
+    let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
+    let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
+    let mcp_pool = Arc::new(crate::mcp::SharedMcpPool::from_default_config());
+    let (server_stream, client_stream) = crate::transport::Stream::pair().expect("socket pair");
+    let server_task = tokio::spawn(handle_client(
+        server_stream,
+        Arc::clone(&sessions),
+        _global_event_tx.clone(),
+        provider.clone(),
+        global_is_processing.clone(),
+        global_session_id.clone(),
+        client_count.clone(),
+        Arc::clone(&client_connections),
+        swarm_members.clone(),
+        swarms_by_id.clone(),
+        shared_context.clone(),
+        swarm_plans.clone(),
+        swarm_coordinators.clone(),
+        file_touch.clone(),
+        channel_subscriptions.clone(),
+        channel_subscriptions_by_session.clone(),
+        client_debug_state.clone(),
+        _debug_response_tx.clone(),
+        event_history.clone(),
+        event_counter.clone(),
+        swarm_event_tx.clone(),
+        "jcode-test".to_string(),
+        "🧪".to_string(),
+        mcp_pool.clone(),
+        shutdown_signals.clone(),
+        soft_interrupt_queues.clone(),
+        AwaitMembersRuntime::default(),
+        SwarmMutationRuntime::default(),
+    ));
+    let (client_reader, mut client_writer) = client_stream.into_split();
+    let mut client_reader = BufReader::new(client_reader);
+    use serde_json::json;
+    async fn send(writer: &mut crate::transport::WriteHalf, value: serde_json::Value) {
+        let mut line = value.to_string();
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.unwrap();
+    }
+    async fn until(
+        reader: &mut BufReader<crate::transport::ReadHalf>,
+        predicate: impl Fn(&ServerEvent) -> bool,
+    ) -> ServerEvent {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                let event: ServerEvent = serde_json::from_str(&line).unwrap();
+                if predicate(&event) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("daemon event timeout")
+    }
+    send(
+        &mut client_writer,
+        json!({"type":"subscribe","id":1,"working_dir":home._home.path(),"target_session_id":target_session_id}),
+    )
+    .await;
+    until(&mut client_reader, |e| {
+        matches!(e, ServerEvent::Done { id: 1 })
+    })
+    .await;
+    let bound_names = bound_registry.tool_names().await;
+    assert!(
+        bound_names.iter().any(|n| n == "mcp"),
+        "a target-aware subscribe must leave the bound session with mcp, got {bound_names:?}"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn user_response_socket_registration_follows_explicit_capability() {
     sdk_socket_workflow(true, false, false).await;
 }
