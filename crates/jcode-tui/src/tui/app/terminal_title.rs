@@ -17,6 +17,10 @@ pub(super) struct TerminalTitleState {
     pub last_sent: String,
     pub last_refresh: Option<Instant>,
     pub last_work: Option<Duration>,
+    /// Remote session id the stored `/rename` title belongs to. A remote
+    /// client keeps one local `session`, so the title would otherwise outlive a
+    /// switch to another remote session. Only the herdr label reads it.
+    pub custom_title_session_id: Option<String>,
 }
 
 pub(super) fn edit_line_counts(message: &DisplayMessage) -> (usize, usize) {
@@ -181,6 +185,55 @@ fn to_sink_kind(state: SinkState) -> jcode_app_core::server::StatusSinkState {
 }
 
 impl App {
+    /// The session id shown to the user and the name resolved for it. The
+    /// stored short name applies only when it belongs to that id (a remote
+    /// client's local `session` can be a placeholder). `None` without an id.
+    /// The name is `None` for a legacy numeric id.
+    pub(super) fn resolved_session_name(&self) -> Option<(&str, Option<&str>)> {
+        let id = if self.is_remote {
+            self.remote_session_id
+                .as_deref()
+                .or(self.resume_session_id.as_deref())?
+        } else {
+            self.session.id.as_str()
+        };
+        let short_name = (self.session.id == id)
+            .then_some(self.session.short_name.as_deref())
+            .flatten();
+        Some((
+            id,
+            crate::process_title::resolve_session_name(short_name, id),
+        ))
+    }
+
+    /// Display label for herdr: the `/rename` title, else the session's name from
+    /// the shared resolver. A legacy id with no name yields no label, so herdr
+    /// keeps its default instead of showing the numeric id segment.
+    pub(super) fn herdr_session_label(&self) -> Option<String> {
+        let (id, resolved) = self.resolved_session_name()?;
+        // A remote client's rename belongs to the session it was applied to.
+        let custom = self
+            .session
+            .custom_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .filter(|_| {
+                !self.is_remote
+                    || self
+                        .terminal_title
+                        .borrow()
+                        .custom_title_session_id
+                        .as_deref()
+                        == Some(id)
+            });
+        let name = match custom {
+            Some(custom) => Some(custom),
+            None => resolved,
+        };
+        name.and_then(crate::tui::herdr::label_for_herdr)
+    }
+
     /// Tell herdr (when running in a herdr pane) whether this client is
     /// working or idle and which session to resume. Tick-safe: unchanged
     /// state is a cheap comparison and reports are sent off-thread.
@@ -197,8 +250,12 @@ impl App {
             crate::tui::herdr::AgentState::Idle
         };
         let status = &crate::config::config().status;
-        if herdr_cli_enabled(status) {
-            crate::tui::herdr::sync(herdr_state, self.active_client_session_id());
+        // `active()` first: building the label allocates, and this runs every
+        // frame, so outside herdr nothing may be built.
+        if herdr_cli_enabled(status) && crate::tui::herdr::active() {
+            let session_id = self.active_client_session_id();
+            let label = self.herdr_session_label();
+            crate::tui::herdr::sync(herdr_state, session_id, label.as_deref());
         }
         emit_status_transition(
             if self.permission_waiting {
@@ -215,8 +272,11 @@ impl App {
     pub(super) fn set_terminal_title_base(&self, session_id: &str, base: String) {
         let mut state = self.terminal_title.borrow_mut();
         if state.session_id != session_id {
+            // The rename owner is compared by id on read, so it survives the reset.
+            let custom_title_session_id = state.custom_title_session_id.take();
             *state = TerminalTitleState::default();
             state.session_id = session_id.to_owned();
+            state.custom_title_session_id = custom_title_session_id;
         }
         state.base = base;
         state.last_refresh = None;
@@ -274,6 +334,52 @@ impl App {
 mod tests {
     use super::*;
     use crate::message::ToolCall;
+
+    /// `/rename` title beats the short name, which beats the name parsed from
+    /// the id. A legacy numeric id has no name, so no label (herdr keeps its own).
+    #[test]
+    fn herdr_session_label_precedence() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.is_remote = false;
+        app.session.id = "session_otter_1".into();
+        app.session.short_name = Some("badger".into());
+        app.session.custom_title = Some("  Release notes  ".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("Release notes"));
+
+        app.session.custom_title = Some("   ".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("badger"));
+        app.session.custom_title = None;
+        assert_eq!(app.herdr_session_label().as_deref(), Some("badger"));
+
+        app.session.short_name = None;
+        assert_eq!(app.herdr_session_label().as_deref(), Some("otter"));
+
+        // Legacy numeric id: no name, so no label.
+        app.session.id = "session_1234567890_9876543210".into();
+        assert_eq!(app.herdr_session_label(), None);
+        // A rename still labels it.
+        app.session.custom_title = Some("Mine".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn herdr_session_label_remote_uses_the_remote_session_id() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.is_remote = true;
+        app.session.id = "session_local_1".into();
+        app.session.short_name = Some("local".into());
+        app.remote_session_id = Some("session_otter_9".into());
+        // The local session is a different id, so its short name is not ours.
+        assert_eq!(app.herdr_session_label().as_deref(), Some("otter"));
+        // Late id: nothing known yet means no label, not a panic.
+        app.remote_session_id = None;
+        app.resume_session_id = None;
+        assert_eq!(app.herdr_session_label(), None);
+        app.resume_session_id = Some("session_fox_2".into());
+        assert_eq!(app.herdr_session_label().as_deref(), Some("fox"));
+        app.remote_session_id = Some("session_1234567890_1".into());
+        assert_eq!(app.herdr_session_label(), None);
+    }
 
     mod status_event {
         use super::super::*;
@@ -529,10 +635,13 @@ mod sink_tests {
     #[cfg(unix)]
     fn herdr_cli_child_body(case: &str) {
         let log = std::path::PathBuf::from(jcode_env::var_os(HERDR_CLI_LOG).expect("log path"));
+        // Count only state reports. A label-bearing report also logs the tab
+        // projection (`pane get`, `tab rename`), which is not a state report.
         let logged_lines = || {
             std::fs::read_to_string(&log)
                 .unwrap_or_default()
                 .lines()
+                .filter(|line| line.starts_with("pane report-agent"))
                 .count()
         };
         let wait_for = |count: usize| {
@@ -562,7 +671,7 @@ mod sink_tests {
                 std::thread::sleep(Duration::from_millis(300));
             }
         }
-        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None);
+        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None, None);
         assert!(wait_for(expected + 1), "control marker not sent");
     }
 
@@ -606,6 +715,7 @@ mod sink_tests {
             .env(HERDR_CLI_CHILD, case)
             .env(HERDR_CLI_LOG, &log)
             .env("JCODE_HOME", &home)
+            .env(crate::tui::herdr::TEST_REPORTER_OPT_IN, "1")
             .env("HERDR_ENV", "1")
             .env("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
             .env("HERDR_BIN_PATH", "herdr")
@@ -677,7 +787,7 @@ mod sink_tests {
         } else {
             std::thread::sleep(Duration::from_millis(300));
         }
-        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None);
+        crate::tui::herdr::sync(crate::tui::herdr::AgentState::Working, None, None);
         let marker = if case == "on" { 2 } else { 1 };
         assert!(wait_for(marker), "control marker not sent");
     }
@@ -836,16 +946,23 @@ mod sink_tests {
             "tui::app::terminal_title::sink_tests::herdr_cli_default_calls_herdr_cli_on_transitions",
             None,
         );
+        let reports: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("pane report-agent"))
+            .collect();
         assert_eq!(
-            calls.len(),
+            reports.len(),
             3,
             "default herdr_cli must call the herdr CLI for working, idle, and the marker: {calls:?}"
         );
         assert!(
-            calls[0].contains("--state working"),
+            reports[0].contains("--state working"),
             "transition 1: {calls:?}"
         );
-        assert!(calls[1].contains("--state idle"), "transition 2: {calls:?}");
+        assert!(
+            reports[1].contains("--state idle"),
+            "transition 2: {calls:?}"
+        );
     }
 
     /// Positive control for the release probe: with the default config the same

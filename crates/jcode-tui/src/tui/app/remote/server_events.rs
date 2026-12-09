@@ -1504,6 +1504,8 @@ fn handle_server_event_inner(
                     app.session.title = Some(display_title.clone());
                 }
                 app.update_terminal_title();
+                app.terminal_title.borrow_mut().custom_title_session_id =
+                    title.as_ref().map(|_| session_id.clone());
                 if title.is_some() {
                     app.push_display_message(DisplayMessage::system(format!(
                         "Renamed session to {}.",

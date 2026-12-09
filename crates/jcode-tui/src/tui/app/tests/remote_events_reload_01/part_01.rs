@@ -122,6 +122,118 @@ fn test_handle_server_event_session_renamed_updates_remote_title() {
     }));
 }
 
+fn history_event_for_session(session_id: &str) -> crate::protocol::ServerEvent {
+    crate::protocol::ServerEvent::History {
+        id: 1,
+        session_id: session_id.to_string(),
+        messages: vec![],
+        messages_base_count: None,
+        images_unchanged: false,
+        images: vec![],
+        provider_name: Some("claude".to_string()),
+        provider_model: Some("claude-sonnet-4-20250514".to_string()),
+        subagent_model: None,
+        agent_model_overrides: Default::default(),
+        autoreview_enabled: None,
+        autojudge_enabled: None,
+        available_models: vec![],
+        available_model_routes: vec![],
+        mcp_servers: vec![],
+        skills: vec![],
+        total_tokens: None,
+        token_usage_totals: None,
+        all_sessions: vec![],
+        client_count: None,
+        is_canary: None,
+        reload_recovery: None,
+        server_version: None,
+        server_name: None,
+        server_icon: None,
+        server_has_update: None,
+        was_interrupted: None,
+        connection_type: None,
+        status_detail: None,
+        upstream_provider: None,
+        provider_oauth_email: None,
+        provider_oauth_account_label: None,
+        resolved_credential: None,
+        reasoning_effort: None,
+        service_tier: None,
+        available_service_tiers: None,
+        compaction_mode: crate::config::CompactionMode::Reactive,
+        activity: None,
+        side_panel: crate::side_panel::SidePanelSnapshot::default(),
+        applets: Default::default(),
+    }
+}
+
+#[test]
+fn herdr_session_label_follows_remote_rename_and_clear() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.remote_session_id = Some("session_otter_5".to_string());
+    assert_eq!(app.herdr_session_label().as_deref(), Some("otter"));
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::SessionRenamed {
+            session_id: "session_otter_5".to_string(),
+            title: Some("Release planning".to_string()),
+            display_title: "Release planning".to_string(),
+        },
+        &mut remote,
+    );
+    assert_eq!(
+        app.herdr_session_label().as_deref(),
+        Some("Release planning")
+    );
+
+    // `/rename --clear` falls back to the session's own name, not no label.
+    app.handle_server_event(
+        crate::protocol::ServerEvent::SessionRenamed {
+            session_id: "session_otter_5".to_string(),
+            title: None,
+            display_title: "otter".to_string(),
+        },
+        &mut remote,
+    );
+    assert_eq!(app.session.custom_title, None);
+    assert_eq!(app.herdr_session_label().as_deref(), Some("otter"));
+}
+
+#[test]
+fn herdr_session_label_does_not_keep_a_rename_across_remote_session_switch() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.remote_session_id = Some("session_otter_5".to_string());
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::SessionRenamed {
+            session_id: "session_otter_5".to_string(),
+            title: Some("Release planning".to_string()),
+            display_title: "Release planning".to_string(),
+        },
+        &mut remote,
+    );
+    assert_eq!(
+        app.herdr_session_label().as_deref(),
+        Some("Release planning")
+    );
+
+    app.handle_server_event(history_event_for_session("session_fox_6"), &mut remote);
+    assert_eq!(app.remote_session_id.as_deref(), Some("session_fox_6"));
+    assert_eq!(
+        app.herdr_session_label().as_deref(),
+        Some("fox"),
+        "session A's rename must not label session B"
+    );
+}
+
 #[test]
 fn test_handle_server_event_history_clears_connection_type_on_session_change_when_missing() {
     let mut app = create_test_app();

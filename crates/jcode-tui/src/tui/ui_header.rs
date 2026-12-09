@@ -53,11 +53,19 @@ fn product_header_line(is_canary: bool, status_items: &[&str]) -> Line<'static> 
     Line::from(spans).alignment(Alignment::Left)
 }
 
-fn client_header_text(name: &str, icon: &str, connection: Option<&str>) -> String {
-    match connection {
+/// `client:` row text, cut to `max_cells` display cells with an ellipsis so the
+/// row never wraps, whatever the session name or id length.
+fn client_header_text(
+    name: &str,
+    icon: &str,
+    connection: Option<&str>,
+    max_cells: usize,
+) -> String {
+    let text = match connection {
         Some(conn) => format!("client: {} {} {}", capitalize(name), icon, conn),
         None => format!("client: {} {}", capitalize(name), icon),
-    }
+    };
+    crate::tui::herdr::truncate_to_cells(&text, max_cells)
 }
 
 fn model_header_span(model: String) -> Span<'static> {
@@ -147,7 +155,12 @@ pub(crate) fn build_preview_header(
     if !session.short_name.is_empty() {
         let icon = crate::id::session_icon(&session.short_name);
         lines.push(Line::from(Span::styled(
-            client_header_text(&session.short_name, icon, None),
+            client_header_text(
+                &session.short_name,
+                icon,
+                None,
+                usize::from(width.saturating_sub(1)),
+            ),
             Style::default().fg(dim_color()),
         )));
     }
@@ -799,7 +812,8 @@ fn build_persistent_header_with_auth(
     }
 
     if !session_name.is_empty() {
-        let client_text = client_header_text(&session_name, icon, connection_icon);
+        let client_text =
+            client_header_text(&session_name, icon, connection_icon, w.saturating_sub(1));
         let mut spans = vec![Span::styled(
             client_text.clone(),
             Style::default().fg(dim_color()),
@@ -1159,5 +1173,36 @@ mod changelog_borrow_tests {
                 "changelog snapshot allocations: old={old_allocations}, borrowed=0 (100 entries)"
             );
         });
+    }
+
+    /// The `client:` row never exceeds its budget, whatever the name or id length,
+    /// and counts display cells, not chars.
+    #[test]
+    fn client_header_text_is_cut_by_display_cells() {
+        use unicode_width::UnicodeWidthStr;
+        let id = "session_1234567890_9876543210";
+        for max in [10, 20, 47, 80] {
+            let text = client_header_text(id, "🦦", Some("🔌"), max);
+            assert!(
+                text.width() <= max,
+                "{text:?} is {} cells, max {max}",
+                text.width()
+            );
+        }
+        let text = client_header_text(id, "🦦", None, 20);
+        assert!(text.ends_with('…'), "{text:?}");
+        // A short name fits untouched.
+        assert_eq!(
+            client_header_text("otter", "🦦", None, 40),
+            "client: Otter 🦦"
+        );
+        // Wide names: every CJK glyph is two cells.
+        let text = client_header_text(&"漢".repeat(30), "", None, 15);
+        assert!(text.width() <= 15, "{text:?}");
+        // Degenerate widths (a one-column pane) must not panic or overflow.
+        for max in [0, 1] {
+            let text = client_header_text("otter", "🦦", Some("🔌"), max);
+            assert!(text.width() <= max, "{text:?} is wider than {max}");
+        }
     }
 }
