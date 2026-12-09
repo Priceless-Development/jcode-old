@@ -602,6 +602,83 @@ fn test_remote_tui_state_prefers_cached_model_during_brief_connecting_phase() {
     }
 }
 
+/// Restores `JCODE_HOME` even when an assertion fails mid-test.
+struct JcodeHomeGuard(Option<std::ffi::OsString>);
+
+impl JcodeHomeGuard {
+    fn set(path: &std::path::Path) -> Self {
+        let prev = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", path);
+        Self(prev)
+    }
+}
+
+impl Drop for JcodeHomeGuard {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(prev) => crate::env::set_var("JCODE_HOME", prev),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+}
+
+#[test]
+fn test_local_and_remote_session_display_name_agree() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("create temp home");
+    let _home = JcodeHomeGuard::set(temp_home.path());
+
+    let display = |app: &App| crate::tui::TuiState::session_display_name(app);
+    let cases: [(&str, Option<&str>, &str); 5] = [
+        // id-parsed name, no short name stored
+        ("session_otter_123", None, "otter"),
+        (
+            "session_blue-whale_1234567890_deadbeefcafebabe",
+            None,
+            "blue-whale",
+        ),
+        // the stored short name differs from the id-parsed name: it wins
+        ("session_otter_456", Some("badger"), "badger"),
+        // legacy numeric id: no name, so both fall back to the id
+        (
+            "session_1234567890_9876543210",
+            None,
+            "session_1234567890_9876543210",
+        ),
+        // legacy id with a stored short name
+        ("session_1234567890_1111111111", Some("heron"), "heron"),
+    ];
+    for (session_id, short_name, expected) in cases {
+        let mut session =
+            crate::session::Session::create_with_id(session_id.to_string(), None, None);
+        session.short_name = short_name.map(str::to_string);
+        // `save` skips a session with no messages, which would leave the remote
+        // client without a stub to read the stored short name from.
+        session.save_prepared().expect("save session");
+
+        let remote = App::new_for_remote(Some(session_id.to_string()));
+        let mut local = create_test_app();
+        local.session = session;
+
+        assert_eq!(
+            display(&local).as_deref(),
+            Some(expected),
+            "local name for {session_id}"
+        );
+        assert_eq!(
+            display(&remote),
+            display(&local),
+            "local and remote names differ for {session_id}"
+        );
+    }
+
+    // A remote client that has not learned any session id yet shows no name.
+    let mut waiting = App::new_for_remote(None);
+    waiting.remote_session_id = None;
+    waiting.resume_session_id = None;
+    assert_eq!(display(&waiting), None);
+}
+
 #[test]
 fn test_remote_tui_state_falls_back_to_cached_model_after_startup_phase_clears() {
     let _guard = crate::storage::lock_test_env();
@@ -2604,7 +2681,10 @@ fn restored_failed_prompt_is_withdrawn_when_server_resumes_turn() {
         },
         &mut remote,
     );
-    assert!(app.input.is_empty(), "resumed turn should withdraw restored prompt");
+    assert!(
+        app.input.is_empty(),
+        "resumed turn should withdraw restored prompt"
+    );
     assert_eq!(app.last_submitted_input.as_deref(), Some("fix the donut"));
 }
 
@@ -2633,12 +2713,20 @@ fn edited_restored_prompt_is_kept_when_server_resumes_turn() {
 fn reload_notices_collapse_to_single_line() {
     let mut app = create_test_app();
     let before = app.display_messages().len();
-    app.push_display_message(DisplayMessage::system("✓ Reconnected successfully.".to_string()));
-    app.push_display_message(DisplayMessage::system("Reload complete - continuing. (3 turns, ~5k tokens)".to_string()));
+    app.push_display_message(DisplayMessage::system(
+        "✓ Reconnected successfully.".to_string(),
+    ));
+    app.push_display_message(DisplayMessage::system(
+        "Reload complete - continuing. (3 turns, ~5k tokens)".to_string(),
+    ));
     app.push_display_message(DisplayMessage::system(
         "[auto] Your session was interrupted by a server reload. Continue.".to_string(),
     ));
     let msgs = &app.display_messages()[before..];
     assert_eq!(msgs.len(), 1);
-    assert!(msgs[0].content.starts_with("[auto] Your session was interrupted"));
+    assert!(
+        msgs[0]
+            .content
+            .starts_with("[auto] Your session was interrupted")
+    );
 }

@@ -82,6 +82,9 @@ impl App {
                 .or(self.resume_session_id.as_deref())
                 .unwrap_or("connecting");
             self.set_terminal_title_base(session, format!("jcode SSH {host} {session}"));
+            // The SSH title returns early. Still project the herdr label, since
+            // the session is a jcode session that herdr must not show as a number.
+            self.sync_herdr_agent_state();
             return;
         }
         let session_id = if self.is_remote {
@@ -91,9 +94,14 @@ impl App {
         } else {
             &self.session.id
         };
-        let session_name = crate::id::extract_session_name(session_id)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| session_id.to_string());
+        // Same resolver as the header and herdr label, so a legacy numeric id
+        // seeds the icon and label from the id, not its timestamp segment.
+        let short_name = (session_id == self.session.id)
+            .then_some(self.session.short_name.as_deref())
+            .flatten();
+        let session_name = crate::process_title::resolve_session_name(short_name, session_id)
+            .unwrap_or(session_id)
+            .to_string();
         let session_icon = crate::id::session_icon(&session_name);
         // Keep the live terminal title aligned with /resume: an explicit rename
         // wins, then the model's current todo/goal title, then the generated title.
@@ -138,13 +146,9 @@ impl App {
             is_canary,
         );
         self.set_terminal_title_base(session_id, window_title);
-        // Rename, title change and a late remote session id all land here, so
-        // re-project the label to herdr now instead of waiting for a turn.
-        self.terminal_title.borrow_mut().herdr_label = Some(
-            display_title
-                .map(str::to_owned)
-                .unwrap_or_else(|| session_name.clone()),
-        );
+        // Rename, title change and a late remote session id all change the herdr
+        // label, even while idle. `sync` dedups unchanged reports, so repeat calls
+        // from turn transitions cost nothing extra.
         self.sync_herdr_agent_state();
     }
 
