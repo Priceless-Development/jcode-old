@@ -150,7 +150,9 @@ When the Tern daemon socket `/run/user/$UID/tern/daemon.sock` exists (check with
 # Scratch output
 
 - Every throwaway artifact goes under `$JCODE_SCRATCH_DIR/<task-slug>/`, never in the working directory or repo root, even when small.
-- Throwaway artifacts include redirected command output, logs, patches, probe or backup copies, extra `CARGO_TARGET_DIR` dirs, and test fixtures.
+- Throwaway artifacts include redirected command output, logs, patches, probe copies, extra `CARGO_TARGET_DIR` dirs, and test fixtures.
+- Never leave `*.log`, `*.bak*`, `*-bak-*` or `reload-context-*` files in the `~/.jcode` root.
+- Do not copy git-tracked files (`config.toml`, `mcp.json`, `prompt-overlay.md`, `system-prompt.md`, `swarm-prompt.md`, `AGENTS.md`) to `.bak` or `*-bak-*`. Use `git diff` to inspect and `git restore` to undo. A one-off copy of an untracked file goes in `~/.jcode/backups/`.
 - Only deliverables the user asked for may be written into the repo.
 - Delete nothing the user owns.
 

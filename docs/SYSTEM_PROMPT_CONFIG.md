@@ -53,6 +53,23 @@ This replaces only the base prompt. AGENTS.md, overlays, skills, and memory stil
   the latest contents immediately; already-running agents keep the prompt they
   captured at session creation so their tool definition and context cache stay stable.
 
+## Keep prompt files in git
+
+Track the override files in the `~/.jcode` repository so every device shares them:
+
+- `prompt-overlay.md`
+- `system-prompt.md` (full replacement of the base prompt)
+- `swarm-prompt.md` (swarm model-routing guidance, global)
+
+`system-prompt.md` and `swarm-prompt.md` live in `~/.jcode` (global) and start as copies of the built-in defaults
+(`crates/jcode-base/src/prompt/system_prompt.md` and `swarm_prompt.md`). The built-in
+originals stay unchanged. Edit the override copies instead.
+
+`mission_continuation.md` is embedded in the binary only. It has no file override,
+so there is nothing to track in the root.
+
+To undo an edit, use `git diff` and `git restore`. Do not make `.bak` copies of these
+files. A one-off copy of an untracked file goes in `~/.jcode/backups/`.
 ## Direct SDK overrides
 
 SDK callers can replace the **complete assembled system prompt** when creating a

@@ -109,3 +109,11 @@ Two things that waste time otherwise:
 - Confirm which binary you are actually inspecting. `strings` on
   `builds/shared-server/jcode` reads a 70-byte symlink, not a program; resolve it
   with `readlink -f` first.
+
+## Scratch and backups in the root
+
+- Temp output, logs, and probes go in `$JCODE_SCRATCH_DIR/<slug>/` (`~/.jcode/scratch/`), never the `~/.jcode` root.
+- Do not leave `*.log`, `*.bak*`, `*-bak-*`, or `reload-context-*` files in the root.
+- Do not make `.bak` copies of git-tracked files (`config.toml`, `mcp.json`, `prompt-overlay.md`, `system-prompt.md`, `swarm-prompt.md`). Use `git diff` and `git restore`.
+- One-off copies of untracked files go in `~/.jcode/backups/` (gitignored).
+- Files named `*.bak` next to jcode state files (`setup_hints.bak`, `provider_activity.bak`, ...) are written by jcode's atomic writer for crash recovery. Leave them.

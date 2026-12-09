@@ -27,6 +27,9 @@ captures/
 /scratch
 /scratch-*
 
+# One-off copies of untracked files. Tracked files use git, not .bak copies.
+/backups/
+
 # Stray agent scratch at the root; real scratch belongs in $JCODE_SCRATCH_DIR
 /target-*/
 /*.patch
