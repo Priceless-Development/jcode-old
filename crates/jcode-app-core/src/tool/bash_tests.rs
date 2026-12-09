@@ -971,6 +971,10 @@ fn test_bash_tool_schema_advertises_background_progress_guidance() {
         "command description should keep the scratch-dir guidance"
     );
     assert!(
+        command_description.contains("redirected output"),
+        "command description should steer redirected output into the scratch dir"
+    );
+    assert!(
         background_description.contains("JCODE_PROGRESS"),
         "background description should mention the progress marker format"
     );
