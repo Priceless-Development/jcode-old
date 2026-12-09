@@ -162,6 +162,7 @@ fn widget_gallery() {
                     reason: "system prompt changed".into(),
                 },
             ],
+            ..Default::default()
         }),
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),
