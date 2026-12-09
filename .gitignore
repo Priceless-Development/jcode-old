@@ -23,3 +23,13 @@ captures/
 
 # Local suggestion log (scope-check fallback)
 /ideas.md
+# Scratch area and root-level scratch artefacts ($JCODE_SCRATCH_DIR defaults here).
+/scratch
+/scratch-*
+
+# Stray agent scratch at the root; real scratch belongs in $JCODE_SCRATCH_DIR
+/target-*/
+/*.patch
+/scratch-*
+/gate*-*.txt
+/.*.txt
