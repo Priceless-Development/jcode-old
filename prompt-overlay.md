@@ -69,7 +69,7 @@ If your session is a Claude model:
 - Rework MUST always be Sonnet.
 - Planners MUST always be Opus.
 - Advisors MUST always be Fable.
-- Tasks MUST always be DeepSeek.
+- Tasks MUST always be Micro.
 
 If your session is a GPT model:
 
@@ -79,7 +79,7 @@ If your session is a GPT model:
 - Rework MUST always be Sol.
 - Planners MUST always be Sol.
 - Advisors MUST always be Astra.
-- Tasks MUST always be DeepSeek.
+- Tasks MUST always be Micro.
 
 If the required model is not an allowed route for the spawn, do not substitute another model. Report the gap to the owner.
 
