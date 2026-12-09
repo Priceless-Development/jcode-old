@@ -255,6 +255,7 @@ swarm_model_allowlist = [
     "omni:gpt-6-luna",
     "omni:DeepSeek-V4.1-Flash-1017",
     "omni:qwen4-35b",
+    "omni:Micro",
 ]
 swarm_effort = "high"
 swarm_root_effort = "medium"
