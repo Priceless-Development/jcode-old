@@ -174,11 +174,11 @@ tool_profile = "acp"
 
 [auth]
 trusted_external_sources = []
+trusted_external_source_paths = ["pi_auth_json|/home/nyaptor/dev/personal/pi/agent/auth.json"]
 
 [provider]
 default_model = "claude-sonnet-5.5"
 default_provider = "omni"
-model_picker_providers = ["omni", "azure-foundry"]
 openai_reasoning_effort = "high"
 anthropic_reasoning_effort = "high"
 anthropic_cache_ttl_1h = true
@@ -194,24 +194,14 @@ openai_auto_banked_reset = false
 anthropic_auto_fable_reset = false
 auto_reset_only_when_no_routes = true
 gemini_force_oauth = false
+model_picker_providers = [
+    "omni",
+    "azure-foundry",
+]
 stream_idle_timeout_secs = 180
 max_retries = 8
 retry_backoff_cap_secs = 30
 request_compression = "auto"
-
-[providers.omni]
-type = "open-ai-compatible"
-base_url = "https://omni.leonardoacosta.dev/v1"
-default_model = "claude-sonnet-5.5"
-api = "responses"
-auth = "bearer"
-api_key_env = "JCODE_PROVIDER_OMNI_API_KEY"
-requires_api_key = true
-provider_routing = false
-model_catalog = true
-allow_provider_pinning = false
-supports_reasoning_effort = true
-disable_reasoning_heuristics = false
 
 [providers.azure-foundry]
 type = "open-ai-compatible"
@@ -219,18 +209,33 @@ base_url = "https://ais-whs-346-aifoundry-centralus-dev-ggpw4mphuiyds.openai.azu
 api = "chat_completions"
 auth = "bearer"
 api_key_env = "AZURE_FOUNDRY_API_KEY"
+default_model = "FW-DeepSeek-V4.1-Flash-1017"
 requires_api_key = true
 provider_routing = false
 model_catalog = false
 allow_provider_pinning = false
 supports_reasoning_effort = true
-default_model = "FW-DeepSeek-V4.1-Flash-1017"
+disable_reasoning_heuristics = false
 
 [[providers.azure-foundry.models]]
 id = "FW-DeepSeek-V4.1-Flash-1017"
 reasoning = true
 reasoning_effort = "high"
 context_window = 128000
+
+[providers.omni]
+type = "open-ai-compatible"
+base_url = "https://omni.leonardoacosta.dev/v1"
+api = "responses"
+auth = "bearer"
+api_key_env = "JCODE_PROVIDER_OMNI_API_KEY"
+default_model = "claude-sonnet-5.5"
+requires_api_key = true
+provider_routing = false
+model_catalog = true
+allow_provider_pinning = false
+supports_reasoning_effort = true
+disable_reasoning_heuristics = false
 
 [agents]
 swarm_model = "omni:claude-sonnet-5.5"
