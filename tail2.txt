@@ -1,0 +1,6 @@
+79:- [ ] [9.2] Resolve every finding from 9.1 before merging the endpoint to a deployable branch. Depends on: 9.1. Verify: each finding has a closed status and a test or a reason. [owner:api-engineer]
+80:- [ ] [9.3] Confirm the change does not widen `adminRoles` or grant `user.impersonate` to `eventAdmin`. Depends on: 9.2. Verify: `rg -n "adminRoles" packages/auth/src/index.ts` shows `["platformOwner"]`, and `rg -n "impersonate" packages/auth/src/permissions.ts` shows no `eventAdmin` grant. [owner:security-reviewer]
+-- commit
+2ee74f72e3 2026-12-08 fix(impersonation): block updateProfile email change while impersonated (C1)
+-- spec file
+-rw-r--r-- 1 nyaptor nyaptor 9826 Dec  8 21:23 /home/nyaptor/dev/priceless/otaku-odyssey/packages/e2e/tests/admin/event-scoped-impersonation.spec.ts

@@ -1184,7 +1184,8 @@ fn skill_invocation_with_prompt_activates_and_submits_in_one_turn() {
         .expect("submitted session message");
     assert!(matches!(
         submitted.content.as_slice(),
-        [ContentBlock::Text { text, .. }] if text == "then type prompt here and all that"
+        [ContentBlock::Text { text, .. }]
+            if text == "Run skill /prompt-skill with argument: then type prompt here and all that"
     ));
 }
 
@@ -1225,8 +1226,49 @@ fn skill_invocation_with_prompt_attaches_pending_image_to_user_message() {
             ContentBlock::Text { text, .. },
         ] if media_type == "image/png"
             && data == "ZmFrZSBwbmcgYnl0ZXM="
-            && text == "describe this screenshot"
+            && text == "Run skill /image-skill with argument: describe this screenshot"
     ));
+}
+
+/// Regression: `/apply session-title-and-run-effort` reached the model as the
+/// bare word `session-title-and-run-effort`, so the model saw no task and asked
+/// for a change ID. The argument must arrive labelled, next to the skill body.
+#[test]
+fn skill_argument_is_labelled_for_the_model_together_with_the_skill_body() {
+    let mut app = create_test_app();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let skill_dir = temp.path().join(".jcode/skills/argument-skill");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: argument-skill\ndescription: Argument delivery regression skill\n---\nApply the change named by <id>.\n",
+    )
+    .expect("write skill");
+    app.session.working_dir = Some(temp.path().to_string_lossy().to_string());
+    app.input = "/argument-skill session-title-and-run-effort".to_string();
+    app.cursor_pos = app.input.len();
+
+    app.submit_input();
+
+    let texts: Vec<&str> = app
+        .session
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.contains(&"Run skill /argument-skill with argument: session-title-and-run-effort"),
+        "labelled argument missing from model messages: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("# Active Skill")
+            && text.contains("Apply the change named by <id>.")),
+        "active skill body missing from model messages: {texts:?}"
+    );
 }
 
 #[test]

@@ -1,0 +1,6 @@
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1711)                         handle_subscribe(
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1712)                             id,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1713)                             subscribe_working_dir,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1714)                             selfdev,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1715)                             true,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1716)                             &mut client_selfdev,

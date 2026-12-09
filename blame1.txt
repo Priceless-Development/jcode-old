@@ -1,0 +1,9 @@
+972cab06e src/server/client_lifecycle.rs (jeremy 2026-05-17 1668)                         .await;
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1669)                         if client_session_id == target_session_id {
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1670)                             handle_subscribe(
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1671)                                 id,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1672)                                 subscribe_working_dir,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1673)                                 selfdev,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1674)                                 false,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1675)                                 &mut client_selfdev,
+883ff20e0 src/server/client_lifecycle.rs (jeremy 2026-04-06 1676)                                 &client_session_id,

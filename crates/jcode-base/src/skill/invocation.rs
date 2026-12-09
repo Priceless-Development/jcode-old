@@ -7,6 +7,24 @@ pub struct SkillInvocation<'a> {
     pub prompt: Option<&'a str>,
 }
 
+impl SkillInvocation<'_> {
+    /// The user message that carries this invocation's argument to the model.
+    ///
+    /// Sending the bare trailing prompt (`/apply my-change` -> `my-change`)
+    /// leaves the model unable to tell that the text is the skill's argument,
+    /// so it treats the word as the whole task and asks for the missing input.
+    pub fn argument_message(&self) -> Option<String> {
+        self.prompt
+            .map(|prompt| skill_argument_message(self.name, prompt))
+    }
+}
+
+/// Label a slash-skill trailing prompt so the model reads it as the skill's
+/// argument rather than as a bare, context-free task.
+pub fn skill_argument_message(name: &str, prompt: &str) -> String {
+    format!("Run skill /{name} with argument: {prompt}")
+}
+
 impl SkillRegistry {
     /// Resolve a slash invocation against registered names, including names
     /// containing spaces. The longest registered name wins; unknown names fall
@@ -144,5 +162,24 @@ mod tests {
                 prompt: Some("build a settings page"),
             })
         );
+    }
+
+    #[test]
+    fn labels_a_trailing_prompt_as_the_skill_argument() {
+        let registry = registry(&["apply"]);
+        let invocation = registry
+            .resolve_invocation("/apply session-title-and-run-effort")
+            .expect("invocation");
+        assert_eq!(
+            invocation.argument_message().as_deref(),
+            Some("Run skill /apply with argument: session-title-and-run-effort")
+        );
+    }
+
+    #[test]
+    fn leaves_a_promptless_invocation_without_an_argument_message() {
+        let registry = registry(&["apply"]);
+        let invocation = registry.resolve_invocation("/apply").expect("invocation");
+        assert_eq!(invocation.argument_message(), None);
     }
 }

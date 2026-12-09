@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use tokio::sync::RwLock;
 
 mod invocation;
-pub use invocation::SkillInvocation;
+pub use invocation::{SkillInvocation, skill_argument_message};
 
 /// A skill definition from SKILL.md
 #[derive(Debug, Clone)]
