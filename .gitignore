@@ -30,6 +30,9 @@ captures/
 # One-off copies of untracked files. Tracked files use git, not .bak copies.
 /backups/
 
+# Per-PID live client socket registrations (runtime state, machine-local)
+/client_sockets/
+
 # Stray agent scratch at the root; real scratch belongs in $JCODE_SCRATCH_DIR
 /target-*/
 /*.patch
