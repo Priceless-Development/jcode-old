@@ -503,6 +503,7 @@ jobs:
           scripts/security_preflight.sh --strict
 
   windows-build-test:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     # Windows runners are not in the fleet: manual dispatch only.
     if: github.event_name == 'workflow_dispatch'
     name: Build & Test (windows-latest)
@@ -774,6 +775,7 @@ jobs:
         run: bash scripts/setup_friction_eval.sh
 
   powershell-syntax:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     # Windows runners are not in the fleet: manual dispatch only.
     if: github.event_name == 'workflow_dispatch'
     name: PowerShell Syntax
@@ -793,6 +795,7 @@ jobs:
           & ./scripts/check_powershell_syntax.ps1
 
   windows-arm64-check:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     # Windows runners are not in the fleet: manual dispatch only.
     if: github.event_name == 'workflow_dispatch'
     name: Windows ARM64 Release Configuration

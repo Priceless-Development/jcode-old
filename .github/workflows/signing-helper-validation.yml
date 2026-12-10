@@ -8,6 +8,7 @@ permissions:
 
 jobs:
   validate:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     if: github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'
     runs-on: macos-15
     environment: native-handoff-signing

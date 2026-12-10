@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   install:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     runs-on: windows-latest
     timeout-minutes: 12
     strategy:

@@ -119,6 +119,8 @@ jobs:
           retention-days: 7
 
   native-verify:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
+    if: github.event_name == 'workflow_dispatch'
     needs: producer
     runs-on: ${{ inputs.lane == 'linux-arm64' && 'ubuntu-24.04-arm' || 'macos-15' }}
     timeout-minutes: 10
@@ -142,6 +144,7 @@ jobs:
           python3 scripts/native_handoff.py smoke --lane "$LANE" --manifest-digest "$MANIFEST_DIGEST"
 
   sign-macos:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     needs: [producer, native-verify]
     if: inputs.sign_macos && inputs.lane == 'macos-arm64' && github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'
     runs-on: macos-15

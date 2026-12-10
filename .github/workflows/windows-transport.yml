@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   transport:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     name: Native transport (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

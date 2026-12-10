@@ -27,6 +27,7 @@ env:
 
 jobs:
   smoke-x64:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     name: Windows Smoke (x64)
     if: github.event.inputs.target == 'x64' || github.event.inputs.target == 'both'
     runs-on: windows-latest
@@ -154,6 +155,7 @@ jobs:
             -ArtifactExePath 'target/x86_64-pc-windows-msvc/release/jcode.exe'
 
   smoke-arm64:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     name: Windows Smoke (ARM64)
     if: github.event.inputs.target == 'arm64' || github.event.inputs.target == 'both'
     runs-on: windows-11-arm

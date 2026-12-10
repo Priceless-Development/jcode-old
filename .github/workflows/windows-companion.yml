@@ -19,6 +19,7 @@ env:
 
 jobs:
   compile:
+    # Non-Linux: no fleet-main runner. Manual only until a Brown mac signing runner exists.
     name: Companion (${{ matrix.target }})
     runs-on: windows-latest
     timeout-minutes: 20
