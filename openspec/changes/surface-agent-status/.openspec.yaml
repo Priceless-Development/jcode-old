@@ -1,0 +1,10 @@
+schema: spec-driven
+created: 2026-12-10
+goal: One agent status derivation, projected correctly to herdr and herdr-app
+affected_areas:
+  - jcode-tui status sinks and herdr reporter
+  - jcode-tui remote disconnect and rate-limit paths
+  - jcode-app-core status sinks and live status
+  - jcode-protocol permission wait event
+  - jcode-base safety permission bus event
+  - docs/HERDR.md
