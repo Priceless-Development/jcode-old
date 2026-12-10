@@ -27,7 +27,9 @@ concurrency:
 jobs:
   require-issue:
     name: Require Linked Issue
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 5
     steps:
       - name: Check for a linked, existing issue

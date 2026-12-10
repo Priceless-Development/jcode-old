@@ -27,7 +27,9 @@ jobs:
     concurrency:
       group: jev-labels-${{ github.repository }}-${{ github.event.check_run.app.id || github.event.check_suite.app.id || 'manual' }}-${{ github.event.check_run.head_sha || github.event.check_suite.head_sha || inputs.pull-request }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 5
     steps:
       # Reviewed action code, pinned to an immutable revision.

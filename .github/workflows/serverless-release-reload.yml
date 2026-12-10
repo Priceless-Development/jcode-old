@@ -12,7 +12,9 @@ on:
 
 jobs:
   reload-runtime:
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     env:
       ADMIN_TOKEN: ${{ secrets.JCODE_SERVERLESS_ADMIN_TOKEN }}
     steps:

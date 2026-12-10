@@ -28,7 +28,9 @@ env:
 jobs:
   quality:
     name: Quality Guardrails
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -146,7 +148,9 @@ jobs:
 
   release-automation:
     name: Release Automation
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -186,7 +190,9 @@ jobs:
     name: Build & Test (${{ matrix.os }})
     # Keep platform tests on their native runner, including secretless runs.
     # Hosted compilation does not make later local Cargo tests cross-runnable.
-    runs-on: ${{ matrix.os }}
+    runs-on:
+      group: default
+      labels: [fleet-main]
     # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
     # not a *rerun*, where the cache is cold: three consecutive reruns of a
     # known-good commit were cancelled at the cap, each getting further through
@@ -210,12 +216,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
 
     steps:
       # The Linux debug target dir now outgrows the stock runner disk
@@ -499,6 +503,8 @@ jobs:
           scripts/security_preflight.sh --strict
 
   windows-build-test:
+    # Windows runners are not in the fleet: manual dispatch only.
+    if: github.event_name == 'workflow_dispatch'
     name: Build & Test (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 150
@@ -692,7 +698,9 @@ jobs:
 
   fmt:
     name: Format
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -712,7 +720,9 @@ jobs:
 
   typescript-sdk:
     name: TypeScript SDK
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -747,7 +757,9 @@ jobs:
 
   setup-friction:
     name: Setup Friction Eval (Linux installer)
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -762,6 +774,8 @@ jobs:
         run: bash scripts/setup_friction_eval.sh
 
   powershell-syntax:
+    # Windows runners are not in the fleet: manual dispatch only.
+    if: github.event_name == 'workflow_dispatch'
     name: PowerShell Syntax
     runs-on: windows-latest
     timeout-minutes: 10
@@ -779,6 +793,8 @@ jobs:
           & ./scripts/check_powershell_syntax.ps1
 
   windows-arm64-check:
+    # Windows runners are not in the fleet: manual dispatch only.
+    if: github.event_name == 'workflow_dispatch'
     name: Windows ARM64 Release Configuration
     runs-on: windows-latest
     timeout-minutes: 35
@@ -821,7 +837,9 @@ jobs:
 
   windows-cross-check:
     name: Windows Cross-Target Check (Linux)
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

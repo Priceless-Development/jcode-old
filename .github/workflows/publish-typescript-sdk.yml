@@ -24,7 +24,9 @@ permissions:
 jobs:
   publish:
     name: Publish @1jehuang/jcode-sdk
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     permissions:
       contents: read
       id-token: write

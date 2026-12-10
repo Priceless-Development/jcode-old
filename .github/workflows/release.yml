@@ -63,7 +63,9 @@ jobs:
     # dependency skips its dependents. Preview tags are excluded at the trigger
     # and here as defense in depth, including manual dispatch.
     if: github.repository == '1jehuang/jcode' && !contains(inputs.tag || github.ref_name, '-preview.')
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 20
     outputs:
       tag_sha: ${{ steps.source.outputs.tag_sha }}
@@ -150,7 +152,9 @@ jobs:
     name: Require exact-commit CI
     needs: create-release
     if: ${{ (inputs.recovery || 'none') == 'none' }}
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     # Exact-commit CI includes a native Windows test job with a 150-minute cap.
     timeout-minutes: 190
     steps:
@@ -349,7 +353,9 @@ jobs:
   # ARM64 archive must run on a native ARM runner before it is published.
   build-linux-hosted:
     name: Build hosted (${{ matrix.target }})
-    runs-on: ubuntu-24.04
+    runs-on:
+      group: default
+      labels: [fleet-main]
     needs: [create-release, recovery-preflight]
     if: ${{ always() && needs.create-release.result == 'success' && (needs.recovery-preflight.result == 'success' || needs.recovery-preflight.result == 'skipped') }}
     continue-on-error: true
@@ -774,7 +780,9 @@ jobs:
 
   build-freebsd:
     name: Build (x86_64-unknown-freebsd)
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     needs: [create-release, recovery-preflight]
     if: ${{ always() && needs.create-release.result == 'success' && (needs.recovery-preflight.result == 'success' || needs.recovery-preflight.result == 'skipped') }}
     # GitHub has no native FreeBSD runners, so build inside a FreeBSD VM
@@ -876,7 +884,9 @@ jobs:
     # and the updater falls back to the newest release carrying its asset.
     needs: [create-release, ci-gate, build-linux-hosted, build-linux-macos, publish-windows]
     if: ${{ always() && inputs.dry_run != true && needs.create-release.result == 'success' && (needs.ci-gate.result == 'success' || (needs.ci-gate.result == 'skipped' && (inputs.recovery || 'none') != 'none')) }}
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 15
     permissions:
       actions: write

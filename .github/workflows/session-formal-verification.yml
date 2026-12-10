@@ -30,7 +30,9 @@ concurrency:
 jobs:
   kani:
     name: Kani production policy and negative controls
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +60,9 @@ jobs:
 
   tlc:
     name: TLC lifecycle and negative controls
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

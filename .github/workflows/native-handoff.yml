@@ -31,7 +31,7 @@ env:
 jobs:
   producer:
     if: github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'
-    runs-on: ${{ inputs.lane == 'linux-arm64' && 'ubuntu-24.04' || 'macos-15' }}
+    runs-on: ${{ inputs.lane == 'linux-arm64' && fromJSON('{"group":"default","labels":["fleet-main"]}') || 'macos-15' }}
     timeout-minutes: 120
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}

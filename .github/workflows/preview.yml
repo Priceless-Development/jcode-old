@@ -39,7 +39,9 @@ env:
 jobs:
   quiet-and-ci:
     if: github.repository == '1jehuang/jcode' && vars.JCODE_V1_PREVIEW_ENABLED != 'false' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 205
     steps:
       - name: Require 15 quiet minutes on master
@@ -63,7 +65,7 @@ jobs:
 
   build:
     needs: quiet-and-ci
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ startsWith(matrix.os, 'ubuntu') && fromJSON('{"group":"default","labels":["fleet-main"]}') || matrix.os }}
     timeout-minutes: 100
     strategy:
       fail-fast: true
@@ -229,7 +231,9 @@ jobs:
   publish:
     needs: [quiet-and-ci, build, native-arm-runtime]
     if: github.repository == '1jehuang/jcode' && vars.JCODE_V1_PREVIEW_ENABLED != 'false'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 15
     permissions:
       actions: read
@@ -254,7 +258,9 @@ jobs:
 
   publish-sdk:
     needs: publish
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     permissions:
       contents: read
       actions: write
@@ -269,7 +275,9 @@ jobs:
 
   announce:
     needs: publish
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     permissions:
       actions: write
       contents: read

@@ -18,7 +18,9 @@ concurrency:
 jobs:
   update:
     if: github.repository == '1jehuang/jcode'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     steps:
       - uses: actions/checkout@v4
       - name: Generate chart using repository-authorized star data

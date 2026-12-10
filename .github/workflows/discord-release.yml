@@ -34,7 +34,9 @@ jobs:
     # absent and the step would fail rather than post, but the guard makes that
     # independent of whether the fork happens to hold the secret.
     if: github.repository == '1jehuang/jcode'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     steps:
       - uses: actions/checkout@v4
         with:

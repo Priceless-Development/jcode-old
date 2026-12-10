@@ -39,7 +39,9 @@ concurrency:
 jobs:
   smoke:
     name: FreeBSD Smoke (x86_64)
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4

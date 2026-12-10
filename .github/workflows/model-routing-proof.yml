@@ -28,7 +28,9 @@ concurrency:
 jobs:
   exhaustive:
     name: Production ranking exhaustive catalogs and regression control
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

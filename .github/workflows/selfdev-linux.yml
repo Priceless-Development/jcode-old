@@ -26,7 +26,9 @@ env:
 jobs:
   verify:
     if: github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     outputs:
       build: ${{ steps.release.outputs.build }}
       tag: ${{ steps.release.outputs.tag }}
@@ -91,7 +93,9 @@ jobs:
   build:
     needs: verify
     if: needs.verify.outputs.build == 'true'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -132,7 +136,9 @@ jobs:
 
   publish:
     needs: [verify, build]
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     permissions:
       contents: write
     steps:
@@ -178,7 +184,9 @@ jobs:
 
   announce:
     needs: [verify, publish]
-    runs-on: ubuntu-latest
+    runs-on:
+      group: default
+      labels: [fleet-main]
     permissions:
       actions: write
       contents: read
